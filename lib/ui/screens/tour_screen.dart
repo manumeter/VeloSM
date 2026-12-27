@@ -456,7 +456,7 @@ class _TourScreenState extends State<TourScreen> {
   @override
   Widget build(BuildContext context) {
     final stages = tour.stages;
-    final lookFor = PoiCategory.byId(context.watch<Settings>().lookFor ?? '');
+    context.select((Settings s) => s.lookFor);
     return Scaffold(
       appBar: AppBar(
         title: GestureDetector(onTap: () => _menu('rename'), child: Text(tour.name)),
@@ -540,17 +540,7 @@ class _TourScreenState extends State<TourScreen> {
               ),
             ),
           ),
-        if (lookFor != null)
-          Positioned(
-            left: 12,
-            top: 72,
-            child: InputChip(
-              avatar: Icon(lookFor.icon, size: 18, color: lookFor.color),
-              label: Text(lookFor.label),
-              deleteButtonTooltipMessage: 'Hide',
-              onDeleted: () => context.read<Settings>().lookFor = null,
-            ),
-          ),
+        const Positioned(left: 12, top: 72, child: LookForChip()),
         Positioned(
           right: 12,
           top: 72,

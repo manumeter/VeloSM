@@ -26,6 +26,8 @@ import 'package:velosm/ui/screens/own_place_screen.dart';
 import 'package:velosm/ui/screens/stay_planner_screen.dart';
 import 'package:velosm/ui/screens/tour_screen.dart';
 import 'package:velosm/ui/widgets/base_map.dart';
+import 'package:velosm/ui/widgets/place_finder.dart';
+import 'package:velosm/ui/widgets/poi_widgets.dart';
 import 'package:velosm/state/poi_manager.dart';
 import 'package:velosm/state/tour_editor.dart';
 
@@ -369,7 +371,7 @@ void main() {
     app.settings.lookFor = 'atm';
     await t.pumpWidget(wrap(TourScreen(tour: tour())));
     await t.pump(const Duration(milliseconds: 500));
-    expect(find.byTooltip('Hide'), findsOneWidget);
+    expect(find.byType(LookForChip), findsOneWidget);
     await t.tap(find.text('Day stops'));
     await t.pump(const Duration(milliseconds: 300));
     await t.ensureVisible(find.byType(DropdownButtonFormField<String?>));
@@ -381,9 +383,46 @@ void main() {
     expect(find.byTooltip('Hide'), findsNothing);
     app.settings.lookFor = 'atm';
     await t.pump();
-    await t.tap(find.byTooltip('Hide'));
+    await t.tap(find.descendant(
+        of: find.byType(LookForChip), matching: find.byTooltip('Hide')));
     await t.pump();
     expect(app.settings.lookFor, isNull);
+    await close(t);
+  });
+
+  testWidgets('day stops are hidden while navigating', (t) async {
+    t.view.physicalSize = const Size(1080, 2200);
+    t.view.devicePixelRatio = 2.6;
+    addTearDown(t.view.reset);
+    app.settings.lookFor = 'atm';
+    final trip = tour();
+    final editor = TourEditor(app, trip);
+    final pois = PoiManager(app, trip)..loaded = true;
+    pois.cache.addAll([
+      Poi(id: 'n1', position: line[30], category: 'atm',
+          tags: const {'amenity': 'atm', 'name': 'Cash'}),
+    ]);
+    await t.pumpWidget(wrap(NavigationScreen(tour: trip, editor: editor, pois: pois)));
+    await t.pump(const Duration(milliseconds: 100));
+    await ride(t, line[20]);
+    final markers = find.descendant(of: find.byType(MarkerLayer), matching: find.byType(PoiBadge));
+
+    for (final where in [find.byType(LookForField), find.byType(LookForChip)]) {
+      app.settings.lookFor = 'atm';
+      await ride(t, line[21]);
+      expect(markers, findsOneWidget);
+      final clear = find.descendant(of: where, matching: find.byTooltip('Hide'));
+      await t.ensureVisible(clear);
+      await t.pump();
+      await t.tap(clear);
+      await t.pump();
+      expect(app.settings.lookFor, isNull);
+      expect(markers, findsNothing); // without waiting for the next position
+      expect(find.byTooltip('Hide'), findsNothing);
+    }
+    await t.pumpWidget(const SizedBox());
+    editor.dispose();
+    pois.dispose();
     await close(t);
   });
 

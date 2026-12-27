@@ -348,17 +348,22 @@ class _NavigationScreenState extends State<NavigationScreen> with SingleTickerPr
             _TopBanner(nav: nav, onReroute: _reroute),
             if (!nav.offRoute) SignBanner(ahead: nav.sectionsAhead, along: nav.along),
             const SizedBox(height: 8),
-            FloatingActionButton.small(
-              heroTag: 'heading',
-              tooltip: camera.headingUp ? 'Riding direction up' : 'North up',
-              backgroundColor: camera.headingUp ? scheme.primaryContainer : scheme.surface,
-              onPressed: () {
-                final up = !camera.headingUp;
-                context.read<AppState>().settings.headingUp = up;
-                camera.setHeadingUp(up);
-              },
-              child: Icon(camera.headingUp ? Icons.navigation : Icons.explore),
-            ),
+            Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              LookForChip(onHidden: () => unawaited(nav.fetchLookFor())),
+              const Spacer(),
+              FloatingActionButton.small(
+                heroTag: 'heading',
+                tooltip: camera.headingUp ? 'Riding direction up' : 'North up',
+                backgroundColor: camera.headingUp ? scheme.primaryContainer : scheme.surface,
+                foregroundColor: camera.headingUp ? scheme.onPrimaryContainer : scheme.onSurface,
+                onPressed: () {
+                  final up = !camera.headingUp;
+                  context.read<AppState>().settings.headingUp = up;
+                  camera.setHeadingUp(up);
+                },
+                child: Icon(camera.headingUp ? Icons.navigation : Icons.explore),
+              ),
+            ]),
             const SizedBox(height: 8),
             if (!camera.following)
               FloatingActionButton.small(

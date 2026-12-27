@@ -17,7 +17,7 @@ class LookForField extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final settings = context.watch<Settings>();
-    return DropdownButtonFormField<String?>(
+    final field = DropdownButtonFormField<String?>(
       key: ValueKey(settings.lookFor),
       initialValue: settings.lookFor,
       isExpanded: true,
@@ -41,6 +41,42 @@ class LookForField extends StatelessWidget {
       onChanged: (v) {
         settings.lookFor = v;
         onChanged?.call();
+      },
+    );
+    if (settings.lookFor == null) return field;
+    return Row(children: [
+      Expanded(child: field),
+      // The menu opens at the chosen kind, with 'Nothing' often out of view.
+      IconButton(
+        icon: const Icon(Icons.close),
+        tooltip: 'Hide',
+        onPressed: () {
+          settings.lookFor = null;
+          onChanged?.call();
+        },
+      ),
+    ]);
+  }
+}
+
+/// Shows on a map which kind of day stop is looked for, and hides it.
+class LookForChip extends StatelessWidget {
+  final VoidCallback? onHidden;
+
+  const LookForChip({super.key, this.onHidden});
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = context.watch<Settings>();
+    final kind = PoiCategory.byId(settings.lookFor ?? '');
+    if (kind == null) return const SizedBox.shrink();
+    return InputChip(
+      avatar: Icon(kind.icon, size: 18, color: kind.color),
+      label: Text(kind.label),
+      deleteButtonTooltipMessage: 'Hide',
+      onDeleted: () {
+        settings.lookFor = null;
+        onHidden?.call();
       },
     );
   }
