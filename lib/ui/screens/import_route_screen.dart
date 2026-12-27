@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
+import '../../models/tour.dart';
 import '../../services/waymarked_service.dart';
 import '../../state/app_state.dart';
 import '../ui_utils.dart';
@@ -44,7 +45,7 @@ class _ImportRouteScreenState extends State<ImportRouteScreen> {
       final tour = await runWithProgress(
           context, 'Loading "${r.name}"…', () => app.waymarked.importRoute(r));
       tour.profile = app.settings.defaultProfile;
-      tour.stickToCycleRoutes = true;
+      tour.cycleRoutes = CycleRoutes.long;
       await app.save(tour);
       if (mounted) Navigator.pop(context, tour);
     } catch (e) {

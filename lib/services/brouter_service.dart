@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:flutter/services.dart' show rootBundle;
 import 'package:latlong2/latlong.dart';
 
 import '../models/tour.dart';
@@ -32,15 +33,41 @@ class RoutingProfile {
 class BRouterService {
   final Http http;
   final String baseUrl;
+  final Future<String> Function() _longRoutesProfile;
 
-  BRouterService(this.http, this.baseUrl);
+  /// Ids of the uploaded profile by server.
+  static final Map<String, String> _uploaded = {};
+
+  BRouterService(this.http, this.baseUrl, {Future<String> Function()? longRoutesProfile})
+      : _longRoutesProfile = longRoutesProfile ??
+            (() => rootBundle.loadString('assets/profiles/long-routes.brf'));
+
+  String get _base =>
+      baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
+
+  /// Id of the profile that prefers long cycle routes, or null if the server
+  /// doesn't take uploads.
+  Future<String?> _uploadLongRoutes() async {
+    final known = _uploaded[baseUrl];
+    if (known != null) return known;
+    try {
+      final json = jsonDecode(await http.postText(
+          Uri.parse('$_base/brouter/profile'), await _longRoutesProfile())) as Map<String, dynamic>;
+      final id = json['profileid'];
+      if (id is! String || json['error'] != null) return null;
+      return _uploaded[baseUrl] = id;
+    } on ServiceException {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
 
   Uri buildUri(List<LatLng> points, String profile,
       {bool stickToCycleRoutes = false, bool approximate = false}) {
     final lonlats = points
         .map((p) => '${p.longitude.toStringAsFixed(6)},${p.latitude.toStringAsFixed(6)}')
         .join('|');
-    final base = baseUrl.endsWith('/') ? baseUrl.substring(0, baseUrl.length - 1) : baseUrl;
     final params = {
       'lonlats': lonlats,
       'profile': profile,
@@ -54,19 +81,24 @@ class BRouterService {
       // Skips the exact second pass: far less work, almost the same route.
       if (approximate) 'profile:pass2coefficient': '-1',
     };
-    return Uri.parse('$base/brouter').replace(queryParameters: params);
+    return Uri.parse('$_base/brouter').replace(queryParameters: params);
   }
 
   Future<Leg> route(LatLng from, LatLng to,
       {required String profile,
-      bool stickToCycleRoutes = false,
+      CycleRoutes cycleRoutes = CycleRoutes.off,
       bool approximate = false}) async {
-    final uri = buildUri([from, to], profile,
-        stickToCycleRoutes: stickToCycleRoutes, approximate: approximate);
+    final long = cycleRoutes == CycleRoutes.long && profile == 'trekking'
+        ? await _uploadLongRoutes()
+        : null;
+    final uri = buildUri([from, to], long ?? profile,
+        stickToCycleRoutes: cycleRoutes != CycleRoutes.off, approximate: approximate);
     final String body;
     try {
       body = await http.get(uri, timeout: const Duration(seconds: 60));
     } on HttpStatusException catch (e) {
+      // Servers drop uploaded profiles now and then: the next try uploads it again.
+      if (long != null && e.status >= 500) _uploaded.remove(baseUrl);
       if (e.status == 429 || e.status >= 500) throw ServerBusyException(e.message);
       throw _explain(e.message);
     }

@@ -1,6 +1,7 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_svg/flutter_svg.dart';
 import 'package:provider/provider.dart';
 import 'package:uuid/uuid.dart';
 
@@ -61,7 +62,10 @@ class _EmptyState extends StatelessWidget {
         child: Padding(
           padding: const EdgeInsets.all(32),
           child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Icon(Icons.directions_bike, size: 72, color: Theme.of(context).colorScheme.primary),
+            SvgPicture.asset('assets/images/logo.svg',
+                width: 200,
+                colorFilter:
+                    ColorFilter.mode(Theme.of(context).colorScheme.primary, BlendMode.srcIn)),
             const SizedBox(height: 16),
             Text('Plan your next bike tour', style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 8),
@@ -179,7 +183,7 @@ Future<void> showNewTourSheet(BuildContext context) async {
         id: const Uuid().v4(),
         name: name,
         profile: app.settings.defaultProfile,
-        stickToCycleRoutes: app.settings.stickToCycleRoutes,
+        cycleRoutes: app.settings.cycleRoutes,
       );
       await app.save(tour);
       if (context.mounted) openTour(context, tour);
@@ -205,7 +209,7 @@ Future<void> _importGpx(BuildContext context) async {
       return compute(_tourFromGpx, (text, fallback));
     });
     tour.profile = app.settings.defaultProfile;
-    tour.stickToCycleRoutes = app.settings.stickToCycleRoutes;
+    tour.cycleRoutes = app.settings.cycleRoutes;
     await app.save(tour);
     if (context.mounted) openTour(context, tour);
   } catch (e) {

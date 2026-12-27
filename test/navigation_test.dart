@@ -21,8 +21,10 @@ import 'package:velosm/services/storage.dart';
 import 'package:velosm/state/app_state.dart';
 import 'package:velosm/state/settings.dart';
 import 'package:velosm/ui/screens/navigation_screen.dart';
+import 'package:velosm/ui/screens/own_place_screen.dart';
 import 'package:velosm/ui/screens/stay_planner_screen.dart';
 import 'package:velosm/ui/screens/tour_screen.dart';
+import 'package:velosm/ui/widgets/base_map.dart';
 import 'package:velosm/state/poi_manager.dart';
 import 'package:velosm/state/tour_editor.dart';
 
@@ -78,8 +80,10 @@ void main() {
   late FakeGps gps;
   late AppState app;
   late Directory dir;
+  var down = false;
 
   setUp(() async {
+    down = false;
     SharedPreferences.setMockInitialValues({'keepScreenOn': false});
     dir = Directory.systemTemp.createTempSync('velosm_nav');
     gps = FakeGps();
@@ -93,7 +97,7 @@ void main() {
       settings: await Settings.load(),
       repo: TourRepository(dir),
       http: Http(MockClient((r) async => r.url.path.endsWith('/brouter')
-          ? straight(r.url)
+          ? (down ? http.Response('not mapped', 400) : straight(r.url))
           : http.Response('{"elements":[],"results":[]}', 200))),
     );
   });
@@ -263,6 +267,69 @@ void main() {
     expect(trip.waypoints[1].name, 'n2');
     expect(trip.stages.length, 2);
     editor.dispose();
+  });
+
+  test('own places become nights, even without a way there', () async {
+    final trip = tour()..waypoints[1].overnight = false;
+    final editor = TourEditor(app, trip);
+    PoiOnRoute own(int at, double lon, String kind, {String name = ''}) {
+      final p = LatLng(line[at].latitude, lon);
+      final m = editor.track.nearest(p)!;
+      return PoiOnRoute(Poi.own(p, kind, name: name), m.along, m.offset);
+    }
+
+    expect(await editor.sleepAt(own(100, 8.01, 'private', name: 'Anna')), isTrue);
+    down = true;
+    expect(await editor.sleepAt(own(300, 8.01, 'wild')), isFalse);
+    final nights = trip.waypoints.where((w) => w.overnight).toList();
+    expect(nights.map((w) => w.name), ['Anna', 'Wild camping']);
+    expect(nights.map((w) => w.category), ['private', 'wild']);
+    expect(nights.last.position.longitude, 8.01);
+    final i = trip.waypoints.indexOf(nights.last);
+    expect(trip.legs[i - 1]!.points.last.longitude, 8.01);
+    expect(trip.legs[i - 1]!.hasElevation, isTrue);
+    final length = trip.distance;
+    editor.toggleOvernight(i);
+    expect(trip.distance, lessThan(length - 1000));
+
+    down = false;
+    editor.moveWaypoint(1, LatLng(line[110].latitude, 8.01));
+    expect(trip.waypoints[1].category, 'private');
+    await editor.routeMissing();
+    editor.dispose();
+  });
+
+  testWidgets('a night is put on the map', (t) async {
+    t.view.physicalSize = const Size(1200, 3000);
+    addTearDown(t.view.reset);
+    final editor = TourEditor(app, tour());
+    PoiOnRoute? result;
+    await t.pumpWidget(wrap(Builder(
+        builder: (c) => TextButton(
+            onPressed: () async => result = await Navigator.push<PoiOnRoute>(
+                c, MaterialPageRoute(builder: (_) => OwnPlaceScreen(editor: editor, dayStart: 0))),
+            child: const Text('go')))));
+    await t.tap(find.text('go'));
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    expect(find.text('Tap the map where you want to sleep.'), findsOneWidget);
+    await t.tap(find.text('Sleep here'), warnIfMissed: false);
+    expect(result, isNull);
+
+    await t.tapAt(t.getCenter(find.byType(BaseMap)) + const Offset(3, 60));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.textContaining('off the route'), findsOneWidget);
+    await t.tap(find.text('Wild camping'));
+    await t.enterText(find.byType(TextField), 'By the lake');
+    await t.pump();
+    await t.tap(find.text('Sleep here'));
+    await t.pump(const Duration(seconds: 1));
+    expect(result!.poi.category, 'wild');
+    expect(result!.poi.name, 'By the lake');
+    expect(result!.along, inExclusiveRange(1000, 20000));
+    await t.pumpWidget(const SizedBox());
+    editor.dispose();
+    await close(t);
   });
 
   testWidgets('an empty night separates the days and offers to choose a place', (t) async {

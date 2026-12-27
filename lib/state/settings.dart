@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/poi.dart';
+import '../models/tour.dart';
 
 class MapStyle {
   final String id;
@@ -75,8 +76,10 @@ class Settings extends ChangeNotifier {
   String get defaultProfile => _s('profile', 'trekking');
   set defaultProfile(String v) => _set('profile', v);
 
-  bool get stickToCycleRoutes => _prefs.getBool('stickToCycleRoutes') ?? true;
-  set stickToCycleRoutes(bool v) => _setBool('stickToCycleRoutes', v);
+  CycleRoutes get cycleRoutes =>
+      CycleRoutes.byName(_prefs.getString('cycleRoutes')) ??
+      (_prefs.getBool('stickToCycleRoutes') == false ? CycleRoutes.off : CycleRoutes.long);
+  set cycleRoutes(CycleRoutes v) => _set('cycleRoutes', v.name);
 
   /// Multiplier on each category's default search radius.
   double get poiRadiusFactor => _prefs.getDouble('poiRadiusFactor') ?? 1;

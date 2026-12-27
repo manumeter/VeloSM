@@ -139,12 +139,15 @@ class TourEditor extends ChangeNotifier {
   }
 
   void moveWaypoint(int i, LatLng p) {
-    tour.waypoints[i]
+    final w = tour.waypoints[i]
       ..position = p
       ..onRoute = false
-      ..detour = null
-      ..poiId = null
-      ..category = null;
+      ..detour = null;
+    if (!Poi.isOwn(w.poiId)) {
+      w
+        ..poiId = null
+        ..category = null;
+    }
     if (i > 0) tour.legs[i - 1] = null;
     if (i < tour.legs.length) tour.legs[i] = null;
     _changed();
@@ -183,9 +186,9 @@ class TourEditor extends ChangeNotifier {
   }
 
   /// Changes the routing profile and recalculates all routed legs.
-  void setProfile(String profile, bool stickToCycleRoutes) {
+  void setProfile(String profile, CycleRoutes cycleRoutes) {
     tour.profile = profile;
-    tour.stickToCycleRoutes = stickToCycleRoutes;
+    tour.cycleRoutes = cycleRoutes;
     for (var i = 0; i < tour.legs.length; i++) {
       if (tour.legs[i]?.source == LegSource.routed) tour.legs[i] = null;
     }
@@ -251,7 +254,7 @@ class TourEditor extends ChangeNotifier {
         try {
           final plan = await detours.plan(track, poi.position, p.along, p.offset,
               profile: tour.profile,
-              stick: tour.stickToCycleRoutes,
+              cycleRoutes: tour.cycleRoutes,
               min: at!.$2,
               max: at.$2 + leg.distance);
           if (tour.revision == revision) {
@@ -260,6 +263,7 @@ class TourEditor extends ChangeNotifier {
           }
         } catch (_) {
           exact = false;
+          if (Poi.isOwn(poi.id) && tour.revision == revision) done = _straightTo(p, leg);
         }
       }
     }
@@ -268,6 +272,17 @@ class TourEditor extends ChangeNotifier {
     _changed(reroute: false);
     unawaited(lookUpSigns());
     return exact && done != null;
+  }
+
+  /// Leads the route to a place without roads, which no map could show again.
+  Waypoint? _straightTo(PoiOnRoute p, Leg leg) {
+    final poi = p.poi, exit = track.pointAt(p.along);
+    final elevations =
+        leg.hasElevation ? List.filled(2, track.elevationAt(p.along)) : const <double>[];
+    Leg line(LatLng a, LatLng b) => Leg(points: [a, b], elevations: elevations);
+    return StagePlanner.insertStay(
+        tour, DetourPlan(p.along, p.along, line(exit, poi.position), line(poi.position, exit)),
+        poi.position, name: poi.name, poiId: poi.id, category: poi.category);
   }
 
   /// Moves the night at waypoint [id] to another place. Keeps it and throws
@@ -366,11 +381,11 @@ class TourEditor extends ChangeNotifier {
         final to = tour.waypoints[i + 1].position;
         try {
           final profile = tour.profile;
-          final stick = tour.stickToCycleRoutes;
+          final cycleRoutes = tour.cycleRoutes;
           legProgress = null;
           final leg = await router.route(from, to,
               profile: profile,
-              stickToCycleRoutes: stick,
+              cycleRoutes: cycleRoutes,
               onProgress: (p) {
                 legProgress = p;
                 if (!_disposed) notifyListeners();
@@ -379,8 +394,8 @@ class TourEditor extends ChangeNotifier {
                   _disposed ||
                   _findLeg(key, from, to) == null ||
                   tour.profile != profile ||
-                  tour.stickToCycleRoutes != stick);
-          if (tour.profile != profile || tour.stickToCycleRoutes != stick) continue;
+                  tour.cycleRoutes != cycleRoutes);
+          if (tour.profile != profile || tour.cycleRoutes != cycleRoutes) continue;
           final j = _findLeg(key, from, to);
           if (j != null && tour.legs[j] == null) {
             tour.legs[j] = leg;

@@ -8,8 +8,7 @@ import '../../models/tour.dart';
 import '../../state/poi_manager.dart';
 import '../../state/tour_editor.dart';
 import '../screens/stay_planner_screen.dart';
-
-const nightColor = Color(0xFF283593);
+import '../theme.dart';
 
 /// A night without place or name only marks where a day ends.
 bool nightChosen(Waypoint w) => w.poiId != null || w.name != null;
@@ -35,20 +34,20 @@ class NightBadge extends StatelessWidget {
       child: Stack(clipBehavior: Clip.none, children: [
         Container(
           decoration: BoxDecoration(
-            color: chosen ? nightColor : Colors.white,
+            color: chosen ? ink : Colors.white,
             borderRadius: BorderRadius.circular(size * 0.28),
             border: Border.all(
                 color: highlighted
                     ? Colors.orange
                     : chosen
-                        ? Colors.white
-                        : nightColor,
+                        ? cream
+                        : ink,
                 width: highlighted ? 4 : 2.5),
             boxShadow: const [BoxShadow(blurRadius: 4, color: Colors.black45)],
           ),
           child: Center(
             child: Icon(kind?.icon ?? Icons.bedtime,
-                color: chosen ? Colors.white : nightColor, size: size * 0.55),
+                color: chosen ? cream : ink, size: size * 0.55),
           ),
         ),
         if (number != null)
@@ -59,12 +58,14 @@ class NightBadge extends StatelessWidget {
               padding: const EdgeInsets.symmetric(horizontal: 4),
               constraints: const BoxConstraints(minWidth: 16),
               decoration: BoxDecoration(
-                  color: const Color(0xFFFFC21A), borderRadius: BorderRadius.circular(8)),
+                  color: cream,
+                  border: Border.all(color: ink),
+                  borderRadius: BorderRadius.circular(8)),
               child: Text('$number',
                   textAlign: TextAlign.center,
                   textScaler: TextScaler.noScaling,
                   style: const TextStyle(
-                      color: Colors.black, fontSize: 11, fontWeight: FontWeight.bold)),
+                      color: ink, fontSize: 11, fontWeight: FontWeight.bold)),
             ),
           ),
       ]),

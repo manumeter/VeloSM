@@ -20,6 +20,7 @@ import '../widgets/base_map.dart';
 import '../widgets/detour_info.dart';
 import '../widgets/night_widgets.dart';
 import '../widgets/poi_widgets.dart';
+import 'own_place_screen.dart';
 
 /// Makes [p] an overnight stop behind a progress dialog, in place of the
 /// night at waypoint [replace] if given.
@@ -207,6 +208,19 @@ class _StayPlannerScreenState extends State<StayPlannerScreen> {
     _select(stop.id);
   }
 
+  Future<void> _ownPlace() async {
+    final anchor = _anchor;
+    final (from, to) = _window(anchor);
+    final p = await Navigator.push<PoiOnRoute>(
+      context,
+      MaterialPageRoute(
+        builder: (_) => OwnPlaceScreen(
+            editor: widget.editor, view: _line(from, to), dayStart: anchor.along),
+      ),
+    );
+    if (p != null && mounted) await _sleepAt(p);
+  }
+
   Future<void> _details(PoiOnRoute p) => showModalBottomSheet<void>(
         context: context,
         builder: (ctx) => PoiDetails(
@@ -311,6 +325,14 @@ class _StayPlannerScreenState extends State<StayPlannerScreen> {
               setState(() {});
               unawaited(_search());
             },
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          child: OutlinedButton.icon(
+            icon: const Icon(Icons.add_location_alt),
+            label: const Text('Own place on the map (private, wild camping)'),
+            onPressed: _ownPlace,
           ),
         ),
         Padding(

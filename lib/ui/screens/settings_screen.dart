@@ -4,6 +4,7 @@ import 'package:provider/provider.dart';
 import '../../services/brouter_service.dart';
 import '../../state/settings.dart';
 import '../ui_utils.dart';
+import '../widgets/cycle_routes_tile.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -64,11 +65,7 @@ class SettingsScreen extends StatelessWidget {
             if (v != null) s.defaultProfile = v;
           },
         ),
-        SwitchListTile(
-          title: const Text('Stick to signposted cycle routes'),
-          value: s.stickToCycleRoutes,
-          onChanged: (v) => s.stickToCycleRoutes = v,
-        ),
+        CycleRoutesTile(value: s.cycleRoutes, onChanged: (v) => s.cycleRoutes = v),
         ListTile(
           title: const Text('BRouter server'),
           subtitle: Text(s.brouterUrl),

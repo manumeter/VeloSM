@@ -69,10 +69,10 @@ void main() {
     expect(calls.last.queryParameters['profile:pass2coefficient'], '-1');
   });
 
-  test('very long legs are routed in pieces, halving what still fails', () async {
+  test('very long legs are routed step by step, looking less far ahead if needed', () async {
     final calls = <Uri>[];
     final progress = <double>[];
-    final leg = await router((u) => span(u) > 30000 ? busy : straight(u), calls)
+    final leg = await router((u) => span(u) > 60000 ? busy : straight(u), calls)
         .route(from, far.last, profile: 'trekking', onProgress: progress.add);
     expect(leg.distance, closeTo(600000, 200));
     expect(leg.points.first.latitude, closeTo(45, 1e-6));
@@ -81,20 +81,18 @@ void main() {
   });
 
   test('retrying continues with the pieces already routed', () async {
+    final all = <Uri>[];
+    await router(straight, all).route(from, far.last, profile: 'trekking');
     final calls = <Uri>[];
-    var down = false;
-    final r = router((u) => down ? busy : straight(u), calls);
-    down = false;
+    var down = true;
     var n = 0;
     final flaky = router((u) => ++n > 5 && down ? busy : straight(u), calls);
-    down = true;
     await expectLater(flaky.route(from, far.last, profile: 'trekking'),
         throwsA(isA<ServiceException>().having((e) => e.message, 'message', contains('overloaded'))));
     down = false;
     calls.clear();
     await flaky.route(from, far.last, profile: 'trekking');
-    expect(calls.length, 14 - 5);
-    expect(r, isNotNull);
+    expect(calls.length, all.length - 5);
   });
 
   test('other errors are not retried', () async {

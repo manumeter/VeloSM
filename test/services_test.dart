@@ -49,6 +49,54 @@ void main() {
       expect(s.buildUri(pts, 'fastbike', stickToCycleRoutes: true).queryParameters,
           isNot(contains('profile:stick_to_cycleroutes')));
     });
+
+    group('long routes profile', () {
+      const a = LatLng(47, 8), b = LatLng(47.5, 8.1);
+      final route = File('test/fixtures/brouter_zurich.geojson').readAsStringSync();
+
+      Future<List<http.Request>> run(String server, http.Response Function(http.Request) answer,
+          {int times = 1}) async {
+        final calls = <http.Request>[];
+        final s = BRouterService(
+            Http(MockClient((r) async {
+              calls.add(r);
+              return answer(r);
+            })),
+            server,
+            longRoutesProfile: () async => 'the profile');
+        for (var i = 0; i < times; i++) {
+          try {
+            await s.route(a, b, profile: 'trekking', cycleRoutes: CycleRoutes.long);
+          } on ServerBusyException {
+            continue;
+          }
+        }
+        return calls;
+      }
+
+      test('is uploaded once and used', () async {
+        final calls = await run('https://one.example', times: 2,
+            (r) => http.Response(r.method == 'POST' ? '{"profileid": "custom_7"}' : route, 200));
+        expect(calls.map((c) => c.method), ['POST', 'GET', 'GET']);
+        expect(calls.first.body, 'the profile');
+        expect(calls.last.url.queryParameters['profile'], 'custom_7');
+      });
+
+      test('is uploaded again after the server dropped it', () async {
+        final calls = await run('https://two.example', times: 2,
+            (r) => r.method == 'POST'
+                ? http.Response('{"profileid": "custom_7"}', 200)
+                : http.Response('', 500));
+        expect(calls.map((c) => c.method), ['POST', 'GET', 'POST', 'GET']);
+      });
+
+      test('falls back where uploads are refused', () async {
+        final calls = await run('https://three.example',
+            (r) => r.method == 'POST' ? http.Response('no', 403) : http.Response(route, 200));
+        expect(calls.last.url.queryParameters['profile'], 'trekking');
+        expect(calls.last.url.queryParameters['profile:stick_to_cycleroutes'], '1');
+      });
+    });
   });
 
   group('Overpass', () {

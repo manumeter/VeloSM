@@ -7,16 +7,17 @@ builds for iOS.
 ## Features
 
 - **Plan multi-day tours** on the map: search places or long-press to add waypoints.
-  Routing uses [BRouter](https://brouter.de) with the touring profile and *stick to
-  signposted cycle routes* switched on, so routes follow the local lcn/rcn/ncn/EuroVelo
-  network wherever possible. Other profiles: safety, road bike, gravel, shortest.
+  Routing uses [BRouter](https://brouter.de) with the touring profile and prefers signposted
+  cycle routes: *Long routes* (default) stays on regional, national and EuroVelo routes for as
+  long as possible, even if that takes longer; *Any route* counts local ones the same and is
+  shorter, but changes often. Other profiles: safety, road bike, gravel, shortest.
 - **Follow signposted routes**: search EuroVelo, national, regional and local cycle
   routes (via [Waymarked Trails](https://cycling.waymarkedtrails.org)) and import one
   as a tour. Super-routes like EuroVelo 6 are assembled into one line: VeloSM picks one
   path through parallel alternatives (e.g. both Danube banks), drops stray mapping
   fragments, and turns unmapped gaps into legs that are routed automatically.
 - **Long legs**: public routing servers abort long searches. VeloSM retries, uses BRouter's
-  quick approximate search and, for very long legs, routes piece by piece. Start, destination
+  quick approximate search and, for very long legs, routes step by step. Start, destination
   and a few places in between are enough, even for 2000 km.
 - **Signposted routes you follow**: the *Routes* tab lists every section of the tour with the
   symbol of the route it follows, including the stretches without signs.
@@ -24,7 +25,8 @@ builds for iOS.
   shelters with distance and climb from the previous night and from your position. Pick one, and
   the list continues from there. The route then leads via the place; removing the night restores
   it, and choosing another place moves it. Nights stand between the days in the plan and have
-  their own, larger markers on the map.
+  their own, larger markers on the map. *Own place* puts a night anywhere on the map, for
+  private accommodation or wild camping.
 - **Day stops** are what you need while riding: look for one kind at a time (water, toilets, food,
   bike shops, ...), with distance, climb and detour. Tapping a place calculates the exact detour.
   Results are **stored on the device**, so they work offline. Shelters are both.
@@ -88,8 +90,8 @@ policies and consider your own instances. All of these can be changed in Setting
   (custom tile URL setting).
 - **BRouter** (`brouter.de`): public instance; self-hosting is easy (BRouter server +
   rd5 segment files). The server URL is configurable.
-- **OSRM** (`routing.openstreetmap.de`, FOSSGIS): rough route used to cut very long legs into
-  pieces, only when BRouter can't route them at once.
+- **OSRM** (`routing.openstreetmap.de`, FOSSGIS): rough route showing the way on very long
+  legs, only when BRouter can't route them at once.
 - **Overpass API**: list of servers is configurable; requests are batched (about 120 km
   of route per request) and results are cached per tour.
 - **Nominatim**: used only for explicit searches (no search-as-you-type), as its
@@ -99,4 +101,5 @@ policies and consider your own instances. All of these can be changed in Setting
 
 Map data © OpenStreetMap contributors (ODbL).
 
-App icon proposals are in `design/icons/`.
+The app icon is `design/icons/11-night-ride*.svg`; its two colors are also those of the app
+(`lib/ui/theme.dart`). The other files there are earlier proposals.

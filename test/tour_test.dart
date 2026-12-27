@@ -29,6 +29,13 @@ Tour sampleTour() {
 }
 
 void main() {
+  test('tours of earlier versions keep their routing', () {
+    final json = sampleTour().toJson()..remove('cycleRoutes');
+    expect(Tour.fromJson({...json, 'stickToCycleRoutes': true}).cycleRoutes, CycleRoutes.any);
+    expect(Tour.fromJson({...json, 'stickToCycleRoutes': false}).cycleRoutes, CycleRoutes.off);
+    expect(Tour.fromJson(sampleTour().toJson()).cycleRoutes, CycleRoutes.long);
+  });
+
   test('stages follow overnight flags', () {
     final t = sampleTour();
     expect(t.stages.length, 1);

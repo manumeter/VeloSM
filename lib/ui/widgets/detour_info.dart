@@ -19,7 +19,7 @@ class DetourInfo extends StatefulWidget {
 class _DetourInfoState extends State<DetourInfo> {
   late final Future<DetourPlan> _plan = widget.editor.detours.plan(
       widget.editor.track, widget.place.poi.position, widget.place.along, widget.place.offset,
-      profile: widget.editor.tour.profile, stick: widget.editor.tour.stickToCycleRoutes);
+      profile: widget.editor.tour.profile, cycleRoutes: widget.editor.tour.cycleRoutes);
 
   @override
   Widget build(BuildContext context) => FutureBuilder<DetourPlan>(

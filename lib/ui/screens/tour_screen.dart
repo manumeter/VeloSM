@@ -15,12 +15,14 @@ import '../../state/tour_editor.dart';
 import '../route_style.dart';
 import '../ui_utils.dart';
 import '../widgets/base_map.dart';
+import '../widgets/cycle_routes_tile.dart';
 import '../widgets/detour_info.dart';
 import '../widgets/night_widgets.dart';
 import '../widgets/place_finder.dart';
 import '../widgets/poi_widgets.dart';
 import '../widgets/sign_widgets.dart';
 import 'navigation_screen.dart';
+import 'own_place_screen.dart';
 import 'place_search_screen.dart';
 import 'stage_screen.dart';
 import 'stay_planner_screen.dart';
@@ -180,6 +182,7 @@ class _TourScreenState extends State<TourScreen> {
   Future<void> _onLongPress(TapPosition _, LatLng p) async {
     final leg = editor.bestLeg(p);
     final onRoute = tour.legs.isEmpty ? null : editor.track.nearest(p, radius: 300);
+    final sleepable = tour.legs.isNotEmpty && editor.track.nearest(p, radius: 20000) != null;
     final action = await showModalBottomSheet<String>(
       context: context,
       builder: (ctx) => SafeArea(
@@ -202,10 +205,18 @@ class _TourScreenState extends State<TourScreen> {
               title: const Text('Make this the new start'),
               onTap: () => Navigator.pop(ctx, 'start'),
             ),
-          if (onRoute != null)
+          if (sleepable)
             ListTile(
               leading: const Icon(Icons.bedtime),
+              title: const Text('Sleep here'),
+              subtitle: const Text('Private or wild camping'),
+              onTap: () => Navigator.pop(ctx, 'sleep'),
+            ),
+          if (onRoute != null)
+            ListTile(
+              leading: const Icon(Icons.bedtime_outlined),
               title: const Text('End a day here'),
+              subtitle: const Text('Choose the place later'),
               onTap: () => Navigator.pop(ctx, 'endday'),
             ),
           ListTile(
@@ -225,9 +236,17 @@ class _TourScreenState extends State<TourScreen> {
         editor.addAsStart(p);
       case 'endday':
         editor.endDayAt(onRoute!.along);
+      case 'sleep':
+        await _sleepOnOwnPlace(p);
       case 'nearby':
         await _searchNearby(p);
     }
+  }
+
+  Future<void> _sleepOnOwnPlace(LatLng p) async {
+    final place = await Navigator.push<PoiOnRoute>(
+        context, MaterialPageRoute(builder: (_) => OwnPlaceScreen(editor: editor, initial: p)));
+    if (place != null && mounted) await sleepAtWithProgress(context, editor, place);
   }
 
   Future<void> _searchNearby(LatLng p) async {
@@ -338,7 +357,7 @@ class _TourScreenState extends State<TourScreen> {
 
   Future<void> _chooseProfile() async {
     var profile = tour.profile;
-    var stick = tour.stickToCycleRoutes;
+    var cycleRoutes = tour.cycleRoutes;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -355,11 +374,10 @@ class _TourScreenState extends State<TourScreen> {
                     title: Text(p.label),
                     subtitle: Text(p.description),
                   ),
-                SwitchListTile(
-                  title: const Text('Stick to signposted cycle routes'),
-                  subtitle: const Text('Touring profile only'),
-                  value: stick,
-                  onChanged: profile == 'trekking' ? (v) => set(() => stick = v) : null,
+                CycleRoutesTile(
+                  value: cycleRoutes,
+                  onChanged:
+                      profile == 'trekking' ? (v) => set(() => cycleRoutes = v) : null,
                 ),
               ]),
             ),
@@ -372,7 +390,7 @@ class _TourScreenState extends State<TourScreen> {
         ),
       ),
     );
-    if (ok == true) editor.setProfile(profile, stick);
+    if (ok == true) editor.setProfile(profile, cycleRoutes);
   }
 
   Future<void> _planNights() => Navigator.push<void>(
@@ -737,7 +755,13 @@ class _Summary extends StatelessWidget {
           if (t.ascent > 0) Text('↑ ${t.ascent.round()} m', style: theme.textTheme.titleLarge),
         ]),
         Text(RoutingProfile.byId(t.profile).label +
-            (t.profile == 'trekking' && t.stickToCycleRoutes ? ' · sticking to cycle routes' : '')),
+            (t.profile == 'trekking'
+                ? switch (t.cycleRoutes) {
+                    CycleRoutes.off => '',
+                    CycleRoutes.any => ' · any signposted route',
+                    CycleRoutes.long => ' · long signposted routes',
+                  }
+                : '')),
         if (editor.routing)
           Padding(
             padding: const EdgeInsets.only(top: 6),

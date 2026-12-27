@@ -16,12 +16,12 @@ class DetourService {
   /// Leaves the route up to a few kilometers before the closest point
   /// ([along]) and rejoins it after, within [min]..[max].
   Future<DetourPlan> plan(RouteTrack track, LatLng place, double along, double offset,
-      {required String profile, required bool stick, double min = 0, double? max}) async {
+      {required String profile, required CycleRoutes cycleRoutes, double min = 0, double? max}) async {
     final reach = (offset * 1.5).clamp(300.0, 4000.0);
     final entry = math.max(min, along - reach);
     final exit = math.min(max ?? track.length, along + reach);
     Future<Leg> go(LatLng a, LatLng b) =>
-        router.route(a, b, profile: profile, stickToCycleRoutes: stick);
+        router.route(a, b, profile: profile, cycleRoutes: cycleRoutes);
     final approach = await go(track.pointAt(entry), place);
     final departure = await go(place, track.pointAt(exit));
     return trim(track, DetourPlan(entry, exit, approach, departure));

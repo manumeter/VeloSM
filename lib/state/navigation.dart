@@ -298,7 +298,7 @@ class NavigationController extends ChangeNotifier {
     final leave = _progress ?? along;
     final revision = tour.revision;
     final fresh = await editor.router.route(here, track.pointAt(rejoin),
-        profile: tour.profile, stickToCycleRoutes: tour.stickToCycleRoutes);
+        profile: tour.profile, cycleRoutes: tour.cycleRoutes);
     if (tour.revision != revision) return;
     final ridden = [..._ridden, here];
     var length = 0.0;

@@ -322,12 +322,26 @@ class Stage {
   }
 }
 
+/// How much the touring profile favors signposted cycle routes.
+enum CycleRoutes {
+  off('Not specially', 'Direct ways, signposted or not.'),
+  any('Any route', 'All signposted routes count the same, so they change often.'),
+  long('Long routes', 'Stays on national and regional routes, even if that takes longer.');
+
+  final String label;
+  final String description;
+
+  const CycleRoutes(this.label, this.description);
+
+  static CycleRoutes? byName(Object? name) => values.where((v) => v.name == name).firstOrNull;
+}
+
 /// A multi-day bicycle tour.
 class Tour {
   final String id;
   String name;
   String profile;
-  bool stickToCycleRoutes;
+  CycleRoutes cycleRoutes;
   final List<Waypoint> waypoints;
 
   /// `legs[i]` connects `waypoints[i]` and `waypoints[i + 1]`; `null` means
@@ -344,7 +358,7 @@ class Tour {
     required this.id,
     required this.name,
     this.profile = 'trekking',
-    this.stickToCycleRoutes = true,
+    this.cycleRoutes = CycleRoutes.long,
     List<Waypoint>? waypoints,
     List<Leg?>? legs,
     DateTime? created,
@@ -427,7 +441,7 @@ class Tour {
         'id': id,
         'name': name,
         'profile': profile,
-        'stickToCycleRoutes': stickToCycleRoutes,
+        'cycleRoutes': cycleRoutes.name,
         'created': created.toIso8601String(),
         'updated': updated.toIso8601String(),
         if (startDate != null) 'startDate': startDate!.toIso8601String(),
@@ -440,7 +454,8 @@ class Tour {
         id: j['id'] as String,
         name: j['name'] as String? ?? 'Tour',
         profile: j['profile'] as String? ?? 'trekking',
-        stickToCycleRoutes: j['stickToCycleRoutes'] as bool? ?? true,
+        cycleRoutes: CycleRoutes.byName(j['cycleRoutes']) ??
+            (j['stickToCycleRoutes'] == false ? CycleRoutes.off : CycleRoutes.any),
         created: DateTime.tryParse(j['created'] as String? ?? ''),
         updated: DateTime.tryParse(j['updated'] as String? ?? ''),
         startDate: DateTime.tryParse(j['startDate'] as String? ?? ''),

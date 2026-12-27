@@ -6,6 +6,7 @@ import 'package:latlong2/latlong.dart';
 import 'package:velosm/core/route_sections.dart';
 import 'package:velosm/core/route_track.dart';
 import 'package:velosm/models/poi.dart';
+import 'package:velosm/models/tour.dart';
 import 'package:velosm/services/brouter_service.dart';
 import 'package:velosm/services/geocoding_service.dart';
 import 'package:velosm/services/http.dart';
@@ -22,7 +23,7 @@ void main() {
 
   test('BRouter routes along cycle routes', () async {
     final leg = await BRouterService(http, 'https://brouter.de')
-        .route(zurich, winterthur, profile: 'trekking', stickToCycleRoutes: true);
+        .route(zurich, winterthur, profile: 'trekking', cycleRoutes: CycleRoutes.any);
     expect(leg.distance, inInclusiveRange(20000, 40000));
     expect(leg.hasElevation, isTrue);
     expect(leg.hints, isNotEmpty);
@@ -56,7 +57,7 @@ void main() {
   test('long leg is routed although BRouter gives up on it', () async {
     final router = LongRouter(BRouterService(http, 'https://brouter.de'), RoughRouteService(http).route);
     final leg = await router.route(zurich, const LatLng(48.1374, 11.5755),
-        profile: 'trekking', stickToCycleRoutes: true);
+        profile: 'trekking', cycleRoutes: CycleRoutes.any);
     expect(leg.distance, inInclusiveRange(280000, 400000));
     expect(leg.hasElevation, isTrue);
   }, timeout: const Timeout(Duration(minutes: 10)));

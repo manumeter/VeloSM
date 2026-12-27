@@ -68,7 +68,27 @@ class PoiCategory {
   /// Categories offered as overnight stops.
   static const sleepIds = ['camping', 'hostel', 'accommodation', 'shelter'];
 
-  bool get isSleep => sleepIds.contains(id);
+  /// Places the user puts on the map; not searchable.
+  static const own = <PoiCategory>[
+    PoiCategory(
+      id: 'private',
+      label: 'Private place',
+      icon: Icons.house,
+      color: Color(0xFF5D4037),
+      radius: 5000,
+      filters: [],
+    ),
+    PoiCategory(
+      id: 'wild',
+      label: 'Wild camping',
+      icon: Icons.forest,
+      color: Color(0xFF33691E),
+      radius: 5000,
+      filters: [],
+    ),
+  ];
+
+  bool get isSleep => sleepIds.contains(id) || own.any((c) => c.id == id);
 
   /// Needed during the day. Shelters serve for a break as well as a night.
   bool get isDayStop => !isSleep || id == 'shelter';
@@ -78,7 +98,7 @@ class PoiCategory {
   bool matches(Map<String, String> tags) => filters.any((f) => f.matches(tags));
 
   static PoiCategory? byId(String id) {
-    for (final c in all) {
+    for (final c in all.followedBy(own)) {
       if (c.id == id) return c;
     }
     return null;
@@ -242,6 +262,19 @@ class Poi {
     required this.category,
     required this.tags,
   });
+
+  /// A place chosen on the map, unknown to OpenStreetMap.
+  factory Poi.own(LatLng position, String category, {String name = ''}) => Poi(
+        id: '$_ownPrefix${position.latitude.toStringAsFixed(5)},'
+            '${position.longitude.toStringAsFixed(5)}',
+        position: position,
+        category: category,
+        tags: {if (name.isNotEmpty) 'name': name},
+      );
+
+  static const _ownPrefix = 'own:';
+
+  static bool isOwn(String? id) => id?.startsWith(_ownPrefix) ?? false;
 
   PoiCategory get cat => PoiCategory.byId(category) ?? PoiCategory.all.first;
 

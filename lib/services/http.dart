@@ -35,6 +35,13 @@ class Http {
     return _body(res, uri);
   }
 
+  Future<String> postText(Uri uri, String text,
+      {Duration timeout = const Duration(seconds: 30)}) async {
+    final res =
+        await _guard(() => client.post(uri, headers: _headers, body: text), timeout, uri);
+    return _body(res, uri);
+  }
+
   Future<dynamic> getJson(Uri uri, {Duration timeout = const Duration(seconds: 60)}) async =>
       jsonDecode(await get(uri, timeout: timeout));
 
