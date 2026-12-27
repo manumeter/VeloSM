@@ -26,6 +26,7 @@ import 'package:velosm/ui/screens/own_place_screen.dart';
 import 'package:velosm/ui/screens/stay_planner_screen.dart';
 import 'package:velosm/ui/screens/tour_screen.dart';
 import 'package:velosm/ui/widgets/base_map.dart';
+import 'package:velosm/ui/widgets/elevation_profile.dart';
 import 'package:velosm/ui/widgets/place_finder.dart';
 import 'package:velosm/ui/widgets/poi_widgets.dart';
 import 'package:velosm/state/poi_manager.dart';
@@ -166,6 +167,35 @@ void main() {
     expect(find.text('5 · Mittelland-Route'), findsOneWidget);
     expect(find.text('for 10.0 km, then'), findsOneWidget);
     expect(find.text('Seeweg'), findsOneWidget);
+    await close(t);
+  });
+
+  testWidgets('elevation profile follows the rider', (t) async {
+    t.view.physicalSize = const Size(1200, 3600);
+    addTearDown(t.view.reset);
+    await t.pumpWidget(wrap(NavigationScreen(tour: tour())));
+    await t.pump(const Duration(milliseconds: 100));
+    ElevationProfile chart() => t.widget<ElevationProfile>(find.byType(ElevationProfile));
+    await ride(t, line[50]);
+    await t.tap(find.byTooltip('Elevation profile'));
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    expect(find.text('↑ 150 m left'), findsOneWidget);
+    expect(chart().marker, closeTo(5000, 20));
+    expect(chart().data.last.$1, closeTo(20000, 20));
+    await ride(t, line[80]);
+    expect(find.text('↑ 120 m left'), findsOneWidget);
+    expect(chart().marker, closeTo(8000, 20));
+
+    await t.tap(find.text('10 km'));
+    await t.pump();
+    expect(find.textContaining(RegExp(r'↑ (99|10[0-2]) m left')), findsOneWidget);
+    expect(chart().data.first.$1, closeTo(7000, 20));
+    expect(chart().data.last.$1, closeTo(18000, 20));
+    await t.tap(find.widgetWithText(ChoiceChip, 'Tour'));
+    await t.pump();
+    expect(chart().data.last.$1, closeTo(40000, 50));
+    expect(app.settings.profileRange, ProfileRange.tour);
     await close(t);
   });
 

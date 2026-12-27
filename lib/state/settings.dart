@@ -32,6 +32,17 @@ class MapStyle {
       'Waymarked Trails (CC-BY-SA)');
 }
 
+/// Part of the route whose elevation profile is shown while riding.
+enum ProfileRange {
+  near('10 km'),
+  day('Day'),
+  tour('Tour');
+
+  final String label;
+
+  const ProfileRange(this.label);
+}
+
 /// User preferences, persisted with shared_preferences.
 class Settings extends ChangeNotifier {
   final SharedPreferences _prefs;
@@ -114,6 +125,10 @@ class Settings extends ChangeNotifier {
   /// Turns the map while navigating so that the riding direction is up.
   bool get headingUp => _prefs.getBool('headingUp') ?? true;
   set headingUp(bool v) => _setBool('headingUp', v);
+
+  ProfileRange get profileRange => ProfileRange.values
+      .firstWhere((r) => r.name == _prefs.getString('profileRange'), orElse: () => ProfileRange.day);
+  set profileRange(ProfileRange v) => _set('profileRange', v.name);
 
   bool get keepScreenOn => _prefs.getBool('keepScreenOn') ?? true;
   set keepScreenOn(bool v) => _setBool('keepScreenOn', v);

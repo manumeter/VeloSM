@@ -19,7 +19,7 @@ import '../route_style.dart';
 import '../ui_utils.dart';
 import '../widgets/base_map.dart';
 import '../widgets/detour_info.dart';
-import '../widgets/elevation_profile.dart';
+import '../widgets/ride_profile.dart';
 import '../widgets/follow_camera.dart';
 import '../widgets/night_widgets.dart';
 import '../widgets/place_finder.dart';
@@ -277,30 +277,19 @@ class _NavigationScreenState extends State<NavigationScreen> with SingleTickerPr
         await _download(nav.along + nav.stageRemaining);
       case 'dlall':
         await _download(nav.track.length);
-      case 'profile':
-        await _showProfile();
     }
   }
 
-  Future<void> _showProfile() async {
-    final track = nav.track;
-    final s = nav.currentStage;
-    final from = s?.startOffset ?? 0;
-    final to = s == null ? track.length : s.startOffset + s.distance;
-    await showModalBottomSheet<void>(
-      context: context,
-      builder: (_) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(16),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text(s == null ? 'Elevation' : 'Day ${s.number}: ${s.title}'),
-            const SizedBox(height: 8),
-            ElevationProfile(data: track.profile(from: from, to: to), marker: nav.along, height: 180),
-          ]),
+  Future<void> _showProfile() => showModalBottomSheet<void>(
+        context: context,
+        builder: (_) => SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 16),
+            child: ListenableBuilder(
+                listenable: nav, builder: (_, _) => RideProfile(nav: nav)),
+          ),
         ),
-      ),
-    );
-  }
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -316,7 +305,6 @@ class _NavigationScreenState extends State<NavigationScreen> with SingleTickerPr
           PopupMenuButton<String>(
             onSelected: _menu,
             itemBuilder: (_) => [
-              const PopupMenuItem(value: 'profile', child: Text('Elevation profile')),
               const PopupMenuItem(value: 'dlday', child: Text('Download places: rest of the day')),
               const PopupMenuItem(value: 'dlall', child: Text('Download places: rest of the tour')),
               nav.simulating
@@ -364,6 +352,13 @@ class _NavigationScreenState extends State<NavigationScreen> with SingleTickerPr
                 child: Icon(camera.headingUp ? Icons.navigation : Icons.explore),
               ),
             ]),
+            if (!track.isEmpty)
+              FloatingActionButton.small(
+                heroTag: 'profile',
+                tooltip: 'Elevation profile',
+                onPressed: _showProfile,
+                child: const Icon(Icons.terrain),
+              ),
             const SizedBox(height: 8),
             if (!camera.following)
               FloatingActionButton.small(

@@ -34,6 +34,8 @@ builds for iOS.
   Results are **stored on the device**, so they work offline. Shelters are both.
 - **Navigation**: the map follows the position and turns with the riding direction (optional).
   Shows turns, the signposted route being followed, for how long, and which one comes next.
+  One tap opens the elevation profile (next 10 km, day or tour) with your position and the climb
+  left.
   Tonight's place is always shown with distance and climb; day stops are listed up to there,
   including the last one before it. Leaving the route changes nothing until you tap *Reroute*; the way ridden meanwhile becomes
   part of the tour, so it ends up as the route you really took. *Simulate ride* works without GPS.

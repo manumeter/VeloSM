@@ -2,8 +2,8 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
-/// Elevation chart over distance, with optional markers (e.g. current
-/// position, overnight stops).
+/// Elevation chart over distance. The part before the [marker] (the current
+/// position) is grey.
 class ElevationProfile extends StatelessWidget {
   /// (distance in m, elevation in m)
   final List<(double, double)> data;
@@ -11,12 +11,16 @@ class ElevationProfile extends StatelessWidget {
   final List<double> dividers;
   final double height;
 
+  /// Distance the kilometers on the axis count from.
+  final double origin;
+
   const ElevationProfile({
     super.key,
     required this.data,
     this.marker,
     this.dividers = const [],
     this.height = 140,
+    this.origin = 0,
   });
 
   @override
@@ -35,9 +39,11 @@ class ElevationProfile extends StatelessWidget {
           data,
           marker,
           dividers,
+          origin,
           fill: scheme.primary.withValues(alpha: 0.25),
           line: scheme.primary,
           text: Theme.of(context).textTheme.bodySmall!,
+          past: scheme.outline,
           markerColor: scheme.error,
         ),
         size: Size.infinite,
@@ -50,11 +56,16 @@ class _ProfilePainter extends CustomPainter {
   final List<(double, double)> data;
   final double? marker;
   final List<double> dividers;
-  final Color fill, line, markerColor;
+  final double origin;
+  final Color fill, line, past, markerColor;
   final TextStyle text;
 
-  _ProfilePainter(this.data, this.marker, this.dividers,
-      {required this.fill, required this.line, required this.text, required this.markerColor});
+  _ProfilePainter(this.data, this.marker, this.dividers, this.origin,
+      {required this.fill,
+      required this.line,
+      required this.past,
+      required this.text,
+      required this.markerColor});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -80,13 +91,23 @@ class _ProfilePainter extends CustomPainter {
       ..lineTo(x(d1), top + h)
       ..lineTo(x(d0), top + h)
       ..close();
-    canvas.drawPath(area, Paint()..color = fill);
-    canvas.drawPath(
-        path,
-        Paint()
-          ..color = line
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 2);
+    void draw(double from, double to, Color fill, Color line) {
+      canvas
+        ..save()
+        ..clipRect(Rect.fromLTRB(from, 0, to, size.height))
+        ..drawPath(area, Paint()..color = fill)
+        ..drawPath(
+            path,
+            Paint()
+              ..color = line
+              ..style = PaintingStyle.stroke
+              ..strokeWidth = 2)
+        ..restore();
+    }
+
+    final here = marker == null ? left : x(marker!.clamp(d0, d1));
+    if (here > left) draw(0, here, past.withValues(alpha: 0.15), past);
+    draw(here, size.width, fill, line);
 
     final grid = Paint()
       ..color = text.color!.withValues(alpha: 0.3)
@@ -103,8 +124,9 @@ class _ProfilePainter extends CustomPainter {
 
     label('${eMax.round()} m', Offset(left - 4, top - 2), right: true);
     label('${eMin.round()} m', Offset(left - 4, top + h - 12), right: true);
-    label('${(d0 / 1000).toStringAsFixed(0)} km', Offset(left, top + h + 2));
-    label('${(d1 / 1000).toStringAsFixed(0)} km', Offset(size.width - 4, top + h + 2), right: true);
+    String km(double d) => '${((d - origin) / 1000).round()} km';
+    label(km(d0), Offset(left, top + h + 2));
+    label(km(d1), Offset(size.width - 4, top + h + 2), right: true);
 
     if (marker != null && marker! >= d0 && marker! <= d1) {
       final mx = x(marker!);
@@ -114,10 +136,22 @@ class _ProfilePainter extends CustomPainter {
           Paint()
             ..color = markerColor
             ..strokeWidth = 2);
+      var i = data.indexWhere((p) => p.$1 >= marker!);
+      if (i < 0) i = data.length - 1;
+      final (b, eb) = data[i];
+      final (a, ea) = data[math.max(0, i - 1)];
+      final e = b == a ? eb : ea + (eb - ea) * (marker! - a) / (b - a);
+      canvas
+        ..drawCircle(Offset(mx, y(e)), 6, Paint()..color = Colors.white)
+        ..drawCircle(Offset(mx, y(e)), 4.5, Paint()..color = markerColor);
     }
   }
 
   @override
   bool shouldRepaint(_ProfilePainter old) =>
-      old.data != data || old.marker != marker || old.dividers != dividers;
+      old.data != data ||
+      old.marker != marker ||
+      old.origin != origin ||
+      old.dividers != dividers ||
+      old.line != line;
 }
