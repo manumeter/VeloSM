@@ -270,6 +270,37 @@ class TourEditor extends ChangeNotifier {
     return exact && done != null;
   }
 
+  /// Moves the night at waypoint [id] to another place. Keeps it and throws
+  /// if the route can't be led there.
+  Future<bool> replaceNight(String id, PoiOnRoute p) async {
+    final i = tour.waypoints.indexWhere((w) => w.id == id);
+    if (i < 0) return sleepAt(p);
+    final old = tour.waypoints[i];
+    if (old.poiId == p.poi.id) return true;
+    final waypoints = [...tour.waypoints], legs = [...tour.legs];
+    toggleOvernight(i);
+    await routeMissing();
+    // The way to the old place is gone, so all distances have changed.
+    var passes = track.passesNear(
+        p.poi.position, p.poi.cat.radius * app.settings.poiRadiusFactor);
+    if (passes.isEmpty) passes = [?track.nearest(p.poi.position, radius: 20000)];
+    if (passes.isNotEmpty) {
+      final m = passes.reduce(
+          (a, b) => (a.along - p.along).abs() <= (b.along - p.along).abs() ? a : b);
+      final exact = await sleepAt(PoiOnRoute(p.poi, m.along, m.offset));
+      if (tour.waypoints.any((w) => w.overnight && w.poiId == p.poi.id)) return exact;
+    }
+    old.overnight = true;
+    tour.waypoints
+      ..clear()
+      ..addAll(waypoints);
+    tour.legs
+      ..clear()
+      ..addAll(legs);
+    _changed();
+    throw Exception('No route to ${p.poi.name}');
+  }
+
   /// See [StagePlanner.reroute].
   void applyReroute(
       {required double leave,
@@ -312,8 +343,12 @@ class TourEditor extends ChangeNotifier {
 
   /// Routes every missing leg, one at a time. Results are matched back by
   /// waypoint ids, so editing while routing is safe.
-  Future<void> routeMissing() async {
-    if (_routing) return;
+  Future<void> routeMissing() =>
+      _routing ? _run ?? Future.value() : _run = _routeMissing();
+
+  Future<void>? _run;
+
+  Future<void> _routeMissing() async {
     _routing = true;
     notifyListeners();
     try {

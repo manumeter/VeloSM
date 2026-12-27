@@ -8,7 +8,7 @@ import '../../state/poi_manager.dart';
 import '../../state/settings.dart';
 import 'poi_widgets.dart';
 
-/// Drop-down for the one kind of place to look for.
+/// Drop-down for the one kind of day stop to look for.
 class LookForField extends StatelessWidget {
   final VoidCallback? onChanged;
 
@@ -27,7 +27,7 @@ class LookForField extends StatelessWidget {
       ),
       items: [
         const DropdownMenuItem(child: Text('Nothing')),
-        for (final c in PoiCategory.all)
+        for (final c in PoiCategory.dayStops)
           DropdownMenuItem(
             value: c.id,
             child: Row(children: [
@@ -54,8 +54,8 @@ String placeFacts(RouteTrack track, PoiOnRoute p, double origin) => [
         '≈ ${formatDistance(p.detour)} detour (${formatDistance(p.offset)} off route)',
     ].join(' · ');
 
-/// Lists the places of the chosen kind between [from] and [to]: distance and
-/// climb from [origin], and the detour each one means.
+/// Lists the day stops of the chosen kind between [from] and [to]: distance
+/// and climb from [origin], and the detour each one means.
 class PlaceFinder extends StatelessWidget {
   final RouteTrack track;
   final PoiManager pois;
@@ -65,6 +65,9 @@ class PlaceFinder extends StatelessWidget {
   final ValueChanged<PoiOnRoute> onTap;
   final VoidCallback onSearch;
   final int limit;
+
+  /// Where the night at [to] is spent, if there is one.
+  final String? night;
 
   const PlaceFinder({
     super.key,
@@ -76,6 +79,7 @@ class PlaceFinder extends StatelessWidget {
     required this.onTap,
     required this.onSearch,
     this.limit = 100,
+    this.night,
   });
 
   @override
@@ -110,7 +114,20 @@ class PlaceFinder extends StatelessWidget {
       else if (cat != null && found.isEmpty)
         Padding(
           padding: const EdgeInsets.all(16),
-          child: Text('None along the next ${formatDistance(to - from)}.'),
+          child: Text(night == null
+              ? 'None along the next ${formatDistance(to - from)}.'
+              : 'None before $night.'),
+        ),
+      if (night != null && complete && found.length > 1)
+        ListTile(
+          dense: true,
+          tileColor: Theme.of(context).colorScheme.surfaceContainerHighest,
+          leading: const Icon(Icons.last_page),
+          title: Text('Last one before $night'),
+          subtitle: Text(found.last.poi.name),
+          trailing: Text(formatDistance(found.last.along - origin),
+              style: Theme.of(context).textTheme.titleSmall),
+          onTap: () => onTap(found.last),
         ),
       for (final p in found.take(limit))
         ListTile(

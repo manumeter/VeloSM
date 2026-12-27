@@ -16,6 +16,7 @@ import '../route_style.dart';
 import '../ui_utils.dart';
 import '../widgets/base_map.dart';
 import '../widgets/detour_info.dart';
+import '../widgets/night_widgets.dart';
 import '../widgets/place_finder.dart';
 import '../widgets/poi_widgets.dart';
 import '../widgets/sign_widgets.dart';
@@ -32,10 +33,10 @@ String dayDate(Tour tour, int dayNumber) {
   return '${wd[d.weekday - 1]} ${d.day}.${d.month}.';
 }
 
-enum _Tab { days, routes, places }
+enum _Tab { days, routes, dayStops }
 
-/// Tour planner: map with waypoints and route; days, signposted routes
-/// followed and places along the way.
+/// Tour planner: map with waypoints and route; days and nights, signposted
+/// routes followed and day stops.
 class TourScreen extends StatefulWidget {
   final Tour tour;
 
@@ -148,21 +149,20 @@ class _TourScreenState extends State<TourScreen> {
       for (var i = 0; i < wps.length; i++)
         Marker(
           point: wps[i].position,
-          width: 34,
-          height: 34,
+          width: 40,
+          height: 40,
           child: GestureDetector(
             onTap: () => _waypointTapped(i),
-            child: _WaypointIcon(
-              kind: i == 0
-                  ? _WpKind.start
-                  : i == wps.length - 1
-                      ? _WpKind.end
-                      : wps[i].overnight
-                          ? _WpKind.overnight
-                          : _WpKind.via,
-              label: wps[i].overnight ? '${dayOf[wps[i].id] ?? ''}' : null,
-              highlighted: _moving == i,
-            ),
+            child: dayOf[wps[i].id] != null && wps[i].overnight
+                ? NightBadge(wps[i], number: dayOf[wps[i].id], highlighted: _moving == i)
+                : _WaypointIcon(
+                    kind: i == 0
+                        ? _WpKind.start
+                        : i == wps.length - 1
+                            ? _WpKind.end
+                            : _WpKind.via,
+                    highlighted: _moving == i,
+                  ),
           ),
         ),
     ];
@@ -210,7 +210,7 @@ class _TourScreenState extends State<TourScreen> {
             ),
           ListTile(
             leading: const Icon(Icons.search),
-            title: const Text('Find places nearby'),
+            title: const Text('Find day stops nearby'),
             onTap: () => Navigator.pop(ctx, 'nearby'),
           ),
         ]),
@@ -233,7 +233,7 @@ class _TourScreenState extends State<TourScreen> {
   Future<void> _searchNearby(LatLng p) async {
     final settings = context.read<AppState>().settings;
     final cats = await pickCategories(
-        context, {settings.lookFor ?? PoiCategory.all.first.id}, single: true);
+        context, {settings.lookFor ?? PoiCategory.dayStops.first.id}, single: true);
     if (cats == null || !mounted) return;
     try {
       final found = await runWithProgress(
@@ -269,6 +269,11 @@ class _TourScreenState extends State<TourScreen> {
               value: wp.overnight,
               onChanged: (_) => Navigator.pop(ctx, 'overnight'),
             ),
+          if (!isEnd && wp.overnight)
+            ListTile(
+                leading: const Icon(Icons.swap_horiz),
+                title: Text(nightChosen(wp) ? 'Choose another place' : 'Choose a place'),
+                onTap: () => Navigator.pop(ctx, 'choose')),
           ListTile(
               leading: const Icon(Icons.open_with),
               title: const Text('Move (tap new position)'),
@@ -287,6 +292,9 @@ class _TourScreenState extends State<TourScreen> {
         if (n != null) editor.renameWaypoint(i, n);
       case 'overnight':
         editor.toggleOvernight(i);
+      case 'choose':
+        final s = tour.stages.where((s) => s.end.id == wp.id).firstOrNull;
+        if (s != null) await chooseNight(context, editor, pois, s);
       case 'move':
         setState(() => _moving = i);
         showInfo(context, 'Tap the map at the new position.');
@@ -534,7 +542,7 @@ class _TourScreenState extends State<TourScreen> {
                       segments: const [
                         ButtonSegment(value: _Tab.days, label: Text('Days')),
                         ButtonSegment(value: _Tab.routes, label: Text('Routes')),
-                        ButtonSegment(value: _Tab.places, label: Text('Places')),
+                        ButtonSegment(value: _Tab.dayStops, label: Text('Day stops')),
                       ],
                       selected: {_tab},
                       onSelectionChanged: (v) => setState(() => _tab = v.first),
@@ -543,7 +551,7 @@ class _TourScreenState extends State<TourScreen> {
                   ...switch (_tab) {
                     _Tab.days => _daysTab(stages),
                     _Tab.routes => _routesTab(),
-                    _Tab.places => [
+                    _Tab.dayStops => [
                         PlaceFinder(
                           track: editor.track,
                           pois: pois,
@@ -566,7 +574,16 @@ class _TourScreenState extends State<TourScreen> {
   }
 
   List<Widget> _daysTab(List<Stage> stages) => [
-        for (final s in stages) _StageTile(tour: tour, stage: s, open: () => _openStage(s)),
+        for (final s in stages) ...[
+          _StageTile(tour: tour, stage: s, open: () => _openStage(s)),
+          if (s.end.overnight)
+            NightTile(
+              stage: s,
+              onOpen: () => showNight(context, editor, pois, s,
+                  onShow: () => map.move(s.end.position, 14)),
+              onChoose: () => chooseNight(context, editor, pois, s),
+            ),
+        ],
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
           child: FilledButton.tonalIcon(
@@ -802,21 +819,19 @@ class _SearchBar extends StatelessWidget {
       );
 }
 
-enum _WpKind { start, via, overnight, end }
+enum _WpKind { start, via, end }
 
 class _WaypointIcon extends StatelessWidget {
   final _WpKind kind;
-  final String? label;
   final bool highlighted;
 
-  const _WaypointIcon({required this.kind, this.label, this.highlighted = false});
+  const _WaypointIcon({required this.kind, this.highlighted = false});
 
   @override
   Widget build(BuildContext context) {
     final (color, icon) = switch (kind) {
       _WpKind.start => (Colors.green.shade700, Icons.play_arrow),
       _WpKind.end => (Colors.red.shade700, Icons.flag),
-      _WpKind.overnight => (Colors.indigo, Icons.bedtime),
       _WpKind.via => (Colors.blueGrey, Icons.circle),
     };
     final size = kind == _WpKind.via ? 20.0 : 30.0;
@@ -830,40 +845,49 @@ class _WaypointIcon extends StatelessWidget {
           border: Border.all(color: highlighted ? Colors.orange : Colors.white, width: highlighted ? 4 : 2),
           boxShadow: const [BoxShadow(blurRadius: 3, color: Colors.black38)],
         ),
-        child: kind == _WpKind.via
-            ? null
-            : label != null && label!.isNotEmpty
-                ? Center(
-                    child: Text(label!,
-                        style: const TextStyle(
-                            color: Colors.white, fontWeight: FontWeight.bold, fontSize: 13)))
-                : Icon(icon, color: Colors.white, size: 18),
+        child: kind == _WpKind.via ? null : Icon(icon, color: Colors.white, size: 18),
       ),
     );
   }
 }
 
-/// Dialog for choosing POI categories.
+/// Dialog for choosing POI categories; a [single] one is a day stop.
 Future<Set<String>?> pickCategories(BuildContext context, Set<String> initial,
     {String title = 'What are you looking for?', bool single = false}) {
-  var sel = {...initial};
+  final sel = {...initial};
   return showDialog<Set<String>>(
     context: context,
     builder: (ctx) => StatefulBuilder(
       builder: (ctx, set) => AlertDialog(
         title: Text(title),
         content: SingleChildScrollView(
-          child: Wrap(spacing: 6, runSpacing: 6, children: [
-            for (final c in PoiCategory.all)
-              FilterChip(
-                avatar: Icon(c.icon, size: 18, color: c.color),
-                label: Text(c.label),
-                selected: sel.contains(c.id),
-                onSelected: (v) => set(() {
-                  if (single) sel.clear();
-                  v ? sel.add(c.id) : sel.remove(c.id);
-                }),
-              ),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            for (final (heading, cats) in [
+              if (single)
+                (null, PoiCategory.dayStops)
+              else ...[
+                ('Day stops', [for (final c in PoiCategory.all) if (!c.isSleep) c]),
+                ('Nights', [for (final c in PoiCategory.all) if (c.isSleep) c]),
+              ],
+            ]) ...[
+              if (heading != null)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 8),
+                  child: Text(heading, style: Theme.of(ctx).textTheme.titleSmall),
+                ),
+              Wrap(spacing: 6, runSpacing: 6, children: [
+                for (final c in cats)
+                  FilterChip(
+                    avatar: Icon(c.icon, size: 18, color: c.color),
+                    label: Text(c.label),
+                    selected: sel.contains(c.id),
+                    onSelected: (v) => set(() {
+                      if (single) sel.clear();
+                      v ? sel.add(c.id) : sel.remove(c.id);
+                    }),
+                  ),
+              ]),
+            ],
           ]),
         ),
         actions: [

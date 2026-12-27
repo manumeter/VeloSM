@@ -39,8 +39,11 @@ class NavigationController extends ChangeNotifier {
   /// Distance beyond which the rider counts as off route.
   static const double offRouteDistance = 75;
 
-  /// How far ahead to look for POIs.
-  double lookAhead = 100000;
+  /// Closer to an overnight stop than this, the rider has arrived.
+  static const double atNight = 300;
+
+  /// How far ahead to look for day stops at most.
+  double lookAhead = 200000;
 
   List<PoiOnRoute> upcoming = const [];
   Object? _upcomingKey;
@@ -80,16 +83,38 @@ class NavigationController extends ChangeNotifier {
     return stages.last;
   }
 
+  /// The day whose night comes next. Stays the same while being there.
+  Stage? get tonight => _nightAfter(along - atNight);
+
+  /// Distance of the end of [s] from the rider; 0 when there.
+  double distanceTo(Stage s) {
+    final d = s.startOffset + s.distance - along;
+    return d.abs() < atNight ? 0 : d;
+  }
+
+  /// The night up to which day stops are looked for, if one is in reach.
+  Stage? get dayStopsNight {
+    final s = _nightAfter(along + atNight);
+    return s != null && s.startOffset + s.distance <= along + lookAhead ? s : null;
+  }
+
+  /// Day stops are looked for until the next night, else [lookAhead].
+  double get dayStopsEnd {
+    final s = dayStopsNight;
+    return s == null ? math.min(along + lookAhead, track.length) : s.startOffset + s.distance;
+  }
+
+  Stage? _nightAfter(double d) {
+    for (final s in tour.stages) {
+      if (s.end.overnight && s.startOffset + s.distance > d) return s;
+    }
+    return null;
+  }
+
   double get stageRemaining {
     final s = currentStage;
     if (s == null) return 0;
     return (s.startOffset + s.distance - along).clamp(0, double.infinity);
-  }
-
-  double get stageAscentRemaining {
-    final s = currentStage;
-    if (s == null) return 0;
-    return track.ascentBetween(along, s.startOffset + s.distance);
   }
 
   RouteHint? get nextHint => onRoute ? track.nextHint(along) : null;
@@ -207,13 +232,14 @@ class NavigationController extends ChangeNotifier {
   void _refreshUpcoming() {
     final cat = app.settings.lookFor;
     final all = pois.placed(track);
-    final key = (cat, all, (along / 25).round());
+    final end = dayStopsEnd;
+    final key = (cat, all, (along / 25).round(), end);
     if (key == _upcomingKey) return;
     _upcomingKey = key;
     upcoming = [
       if (cat != null)
         for (final e in all)
-          if (e.poi.category == cat && e.along >= along - 30 && e.along <= along + lookAhead) e,
+          if (e.poi.category == cat && e.along >= along - 30 && e.along <= end + 50) e,
     ];
   }
 
@@ -235,7 +261,7 @@ class NavigationController extends ChangeNotifier {
   Future<void> fetchLookFor() async {
     final cat = app.settings.lookFor;
     if (cat == null) return;
-    await pois.download(track, {cat}, from: along, to: along + lookAhead);
+    await pois.download(track, {cat}, from: along, to: dayStopsEnd);
   }
 
   /// Distance where a new route would meet the tour again: a bit ahead of

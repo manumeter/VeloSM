@@ -22,6 +22,7 @@ import 'package:velosm/state/app_state.dart';
 import 'package:velosm/state/settings.dart';
 import 'package:velosm/ui/screens/navigation_screen.dart';
 import 'package:velosm/ui/screens/stay_planner_screen.dart';
+import 'package:velosm/ui/screens/tour_screen.dart';
 import 'package:velosm/state/poi_manager.dart';
 import 'package:velosm/state/tour_editor.dart';
 
@@ -173,7 +174,7 @@ void main() {
     }
     expect(find.text('Off route'), findsOneWidget);
     expect(trip.revision, revision);
-    expect(find.text('15.0 km'), findsWidgets); // progress to the next stop is kept
+    expect(find.text('15.0 km · ↑ 150 m'), findsOneWidget); // progress to tonight's stop is kept
 
     await t.tap(find.text('Reroute'));
     await t.pumpAndSettle(const Duration(milliseconds: 100), EnginePhase.sendSemanticsUpdate,
@@ -187,6 +188,97 @@ void main() {
     expect(trip.distance, greaterThan(before));
     expect(RouteTrack.fromLegs([trip.legs.first!]).nearest(off[2])!.offset, lessThan(10));
     expect(trip.stages.length, 2);
+    await close(t);
+  });
+
+  Poi shop(String id, int at) => Poi(id: id, position: line[at], category: 'supermarket',
+      tags: {'shop': 'supermarket', 'name': 'Shop $id'});
+
+  testWidgets('day stops end at tonight\'s place, which is always shown', (t) async {
+    t.view.physicalSize = const Size(1200, 3600);
+    addTearDown(t.view.reset);
+    app.settings.lookFor = 'supermarket';
+    final trip = tour();
+    final editor = TourEditor(app, trip);
+    final pois = PoiManager(app, trip)..loaded = true;
+    pois.cache.addAll([shop('n1', 50), shop('n2', 180), shop('n3', 260)]);
+    await t.pumpWidget(wrap(NavigationScreen(tour: trip, editor: editor, pois: pois)));
+    await t.pump(const Duration(milliseconds: 100));
+    await ride(t, line[20]);
+    await t.pump(const Duration(seconds: 1));
+    expect(find.text('Tonight: Village'), findsOneWidget);
+    expect(find.text('18.0 km · ↑ 180 m'), findsOneWidget);
+    expect(find.text('Last one before Village'), findsOneWidget);
+    expect(find.text('Shop n1'), findsOneWidget);
+    expect(find.text('Shop n2'), findsNWidgets(2)); // in the list and as the last one
+    expect(find.text('Shop n3'), findsNothing);
+
+    // At the night's place, the next day's stops show up.
+    await ride(t, line[199]);
+    expect(find.text('You are here'), findsOneWidget);
+    expect(find.text('Shop n3'), findsOneWidget);
+    await ride(t, line[210]);
+    expect(find.text('Tonight: not planned'), findsOneWidget);
+    expect(find.text('19.0 km to the finish'), findsOneWidget);
+    await t.pumpWidget(const SizedBox());
+    editor.dispose();
+    pois.dispose();
+    await close(t);
+  });
+
+  test('only shelters are both day stop and place to sleep', () {
+    final both = PoiCategory.all.where((c) => c.isSleep && c.isDayStop);
+    expect(both.map((c) => c.id), ['shelter']);
+    expect(PoiCategory.dayStops.map((c) => c.id), isNot(contains('camping')));
+    app.settings.lookFor = 'camping'; // chosen in an earlier version
+    expect(app.settings.lookFor, isNull);
+  });
+
+  test('a night moves to another place, also from a detour', () async {
+    final trip = tour()..waypoints.removeAt(1);
+    trip.legs
+      ..clear()
+      ..add(Leg(points: line, elevations: List.filled(401, 0.0), signs: const []));
+    final editor = TourEditor(app, trip);
+    PoiOnRoute camp(String id, int at, double lon) {
+      final poi = Poi(id: id, position: LatLng(line[at].latitude, lon), category: 'camping',
+          tags: {'tourism': 'camp_site', 'name': id});
+      return editor.track.placePois([poi]).first;
+    }
+
+    final before = trip.distance;
+    await editor.sleepAt(camp('n1', 150, 8.02));
+    expect(trip.distance, greaterThan(before + 500));
+    final id = trip.waypoints[1].id;
+    await editor.replaceNight(id, camp('n2', 250, 8));
+    expect(trip.waypoints.length, 3);
+    expect(trip.waypoints[1].name, 'n2');
+    expect(trip.stages.first.distance, closeTo(25000, 60));
+    expect(trip.distance, closeTo(before, 60)); // the detour to n1 is gone
+
+    // Too far away: the night stays.
+    final far = PoiOnRoute(Poi(id: 'n3', position: const LatLng(47, 12), category: 'camping',
+        tags: const {'tourism': 'camp_site', 'name': 'n3'}), 100, 9000);
+    await expectLater(editor.replaceNight(trip.waypoints[1].id, far), throwsException);
+    expect(trip.waypoints[1].name, 'n2');
+    expect(trip.stages.length, 2);
+    editor.dispose();
+  });
+
+  testWidgets('an empty night separates the days and offers to choose a place', (t) async {
+    t.view.physicalSize = const Size(1200, 3600);
+    addTearDown(t.view.reset);
+    final trip = tour()..waypoints[1].name = null;
+    await t.pumpWidget(wrap(TourScreen(tour: trip)));
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.text('No place chosen'), findsOneWidget);
+    expect(find.text('Night 1'), findsOneWidget);
+    await t.tap(find.text('Choose a place'));
+    for (var i = 0; i < 5; i++) {
+      await t.pump(const Duration(milliseconds: 200));
+    }
+    expect(find.text('Place for night 1'), findsOneWidget);
+    expect(find.text('Campsites after 0–40 km'), findsOneWidget); // around km 20
     await close(t);
   });
 

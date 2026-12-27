@@ -20,15 +20,18 @@ builds for iOS.
   and a few places in between are enough, even for 2000 km.
 - **Signposted routes you follow**: the *Routes* tab lists every section of the tour with the
   symbol of the route it follows, including the stretches without signs.
-- **Nights, planned when you want**: *Plan nights* lists campsites, hostels, hotels or shelters
-  with distance and climb from the previous night and from your position. Pick one, and the
-  list continues from there. The route then leads via the place; removing the stop restores it.
-- **Places**: look for one kind at a time (water, toilets, food, bike shops, ...), with distance,
-  climb and detour. Tapping a place calculates the exact detour. Results are **stored on the
-  device**, so they work offline.
+- **Nights** divide the tour into days. *Plan nights* lists campsites, hostels, hotels or
+  shelters with distance and climb from the previous night and from your position. Pick one, and
+  the list continues from there. The route then leads via the place; removing the night restores
+  it, and choosing another place moves it. Nights stand between the days in the plan and have
+  their own, larger markers on the map.
+- **Day stops** are what you need while riding: look for one kind at a time (water, toilets, food,
+  bike shops, ...), with distance, climb and detour. Tapping a place calculates the exact detour.
+  Results are **stored on the device**, so they work offline. Shelters are both.
 - **Navigation**: the map follows the position and turns with the riding direction (optional).
   Shows turns, the signposted route being followed, for how long, and which one comes next.
-  Leaving the route changes nothing until you tap *Reroute*; the way ridden meanwhile becomes
+  Tonight's place is always shown with distance and climb; day stops are listed up to there,
+  including the last one before it. Leaving the route changes nothing until you tap *Reroute*; the way ridden meanwhile becomes
   part of the tour, so it ends up as the route you really took. *Simulate ride* works without GPS.
 - **GPX import/export**: each track in a GPX file becomes one day; export writes one
   track per day plus overnight stops and (optionally) the downloaded places.

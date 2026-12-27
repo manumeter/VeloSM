@@ -16,6 +16,7 @@ import '../route_style.dart';
 import '../widgets/base_map.dart';
 import '../widgets/detour_info.dart';
 import '../widgets/elevation_profile.dart';
+import '../widgets/night_widgets.dart';
 import '../widgets/place_finder.dart';
 import '../widgets/poi_widgets.dart';
 import '../widgets/sign_widgets.dart';
@@ -119,6 +120,7 @@ class _StageScreenState extends State<StageScreen> {
               ], simplificationTolerance: 0.6),
               MarkerLayer(markers: [
                 for (final p in placed.take(200)) poiMarker(p.poi, size: 22, onTap: () => _showPoi(p)),
+                ...nightMarkers(tour),
               ]),
             ],
           ),
@@ -151,17 +153,27 @@ class _StageScreenState extends State<StageScreen> {
           from: from,
           to: to,
           origin: from,
+          night: s.end.overnight && nightChosen(s.end) ? s.end.name : null,
           onTap: _showPoi,
           onSearch: () => unawaited(_search(s)),
         ),
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
-          child: OutlinedButton.icon(
-            icon: const Icon(Icons.bedtime),
-            label: const Text('Find a place to sleep'),
-            onPressed: () => _planStop(s),
+        const SizedBox(height: 12),
+        if (s.end.overnight)
+          NightTile(
+            stage: s,
+            onOpen: () => showNight(context, widget.editor, widget.pois, s,
+                onShow: () => map.move(s.end.position, 14)),
+            onChoose: () => chooseNight(context, widget.editor, widget.pois, s),
+          )
+        else
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: OutlinedButton.icon(
+              icon: const Icon(Icons.bedtime),
+              label: const Text('Plan a night on this day'),
+              onPressed: () => _planStop(s),
+            ),
           ),
-        ),
         const SizedBox(height: 32),
       ]),
     );

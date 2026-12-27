@@ -21,6 +21,7 @@ import '../widgets/base_map.dart';
 import '../widgets/detour_info.dart';
 import '../widgets/elevation_profile.dart';
 import '../widgets/follow_camera.dart';
+import '../widgets/night_widgets.dart';
 import '../widgets/place_finder.dart';
 import '../widgets/poi_widgets.dart';
 import '../widgets/sign_widgets.dart';
@@ -28,7 +29,7 @@ import 'stay_planner_screen.dart';
 import 'tour_screen.dart' show pickCategories;
 
 /// Riding view: the map follows the position along the tour; shows turns,
-/// the signposted route being followed and places ahead.
+/// the signposted route being followed, tonight's place and day stops ahead.
 class NavigationScreen extends StatefulWidget {
   final Tour tour;
 
@@ -133,10 +134,6 @@ class _NavigationScreenState extends State<NavigationScreen> with SingleTickerPr
     final here = nav.track.pointAt(along);
     final done = along <= 0 ? <LatLng>[] : [..._drawPts.sublist(0, split + 1), here];
     final ahead = along <= 0 ? _drawPts : [here, ..._drawPts.sublist(split + 1)];
-    final nights = [
-      for (final w in editor.tour.waypoints)
-        if (w.overnight) w,
-    ];
     return [
       PolylineLayer(simplificationTolerance: 0.6, polylines: [
         if (done.length > 1)
@@ -156,18 +153,8 @@ class _NavigationScreenState extends State<NavigationScreen> with SingleTickerPr
           ),
       ]),
       MarkerLayer(markers: [
-        for (final w in nights)
-          Marker(
-            point: w.position,
-            width: 28,
-            height: 28,
-            rotate: true,
-            child: const CircleAvatar(
-              backgroundColor: Colors.indigo,
-              child: Icon(Icons.bedtime, size: 16, color: Colors.white),
-            ),
-          ),
         for (final p in nav.upcoming.take(150)) poiMarker(p.poi, onTap: () => _showPoi(p)),
+        ...nightMarkers(editor.tour, onTap: _openNight),
         if (p != null)
           Marker(
             point: p,
@@ -250,6 +237,11 @@ class _NavigationScreenState extends State<NavigationScreen> with SingleTickerPr
     }
     return 'Next waypoint';
   }
+
+  void _openNight(Stage s) => unawaited(nightChosen(s.end)
+      ? showNight(context, editor, pois, s,
+          here: nav.along, onShow: () => camera.look(s.end.position))
+      : chooseNight(context, editor, pois, s, here: nav.along));
 
   Future<void> _planNights() async {
     await Navigator.push<void>(
@@ -389,25 +381,28 @@ class _NavigationScreenState extends State<NavigationScreen> with SingleTickerPr
               padding: const EdgeInsets.only(bottom: 24),
               children: [
                 const SheetHandle(),
+                if (!track.isEmpty) _Tonight(nav: nav, onOpen: _openNight, onPlan: _planNights),
                 _Stats(nav: nav),
                 if (!track.isEmpty)
                   PlaceFinder(
                     track: track,
                     pois: pois,
                     from: nav.along,
-                    to: (nav.along + nav.lookAhead).clamp(0, track.length),
+                    to: nav.dayStopsEnd,
+                    night: nav.dayStopsNight?.end.name,
                     origin: nav.along,
                     onTap: _showPoi,
                     onSearch: () => unawaited(nav.fetchLookFor()),
                   ),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-                  child: OutlinedButton.icon(
-                    icon: const Icon(Icons.bedtime),
-                    label: const Text('Plan the next nights'),
-                    onPressed: _planNights,
+                if (nav.tonight != null)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                    child: OutlinedButton.icon(
+                      icon: const Icon(Icons.bedtime),
+                      label: const Text('Plan the next nights'),
+                      onPressed: _planNights,
+                    ),
                   ),
-                ),
               ],
             ),
           ),
@@ -508,6 +503,42 @@ class _TopBanner extends StatelessWidget {
   }
 }
 
+/// Where the day ends: always the first thing in the sheet.
+class _Tonight extends StatelessWidget {
+  final NavigationController nav;
+  final ValueChanged<Stage> onOpen;
+  final VoidCallback onPlan;
+
+  const _Tonight({required this.nav, required this.onOpen, required this.onPlan});
+
+  @override
+  Widget build(BuildContext context) {
+    final s = nav.tonight;
+    if (s == null) {
+      return ListTile(
+        dense: true,
+        leading: const Icon(Icons.bedtime_outlined, size: 32),
+        title: const Text('Tonight: not planned'),
+        subtitle: Text('${formatDistance(nav.remaining)} to the finish'),
+        trailing: TextButton(onPressed: onPlan, child: const Text('Choose a place')),
+        onTap: onPlan,
+      );
+    }
+    final left = nav.distanceTo(s);
+    final climb = nav.track.ascentBetween(nav.along, s.startOffset + s.distance);
+    return ListTile(
+      dense: true,
+      leading: NightBadge(s.end, size: 32),
+      title: Text('Tonight: ${nightName(s.end)}', overflow: TextOverflow.ellipsis),
+      subtitle: Text(left == 0 ? 'You are here' : '${formatDistance(left)} · ↑ ${climb.round()} m'),
+      trailing: nightChosen(s.end)
+          ? const Icon(Icons.more_horiz)
+          : TextButton(onPressed: () => onOpen(s), child: const Text('Choose a place')),
+      onTap: () => onOpen(s),
+    );
+  }
+}
+
 class _Stats extends StatelessWidget {
   final NavigationController nav;
 
@@ -519,9 +550,7 @@ class _Stats extends StatelessWidget {
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16),
       child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-        _Stat(stage == null ? 'Day' : 'Day ${stage.number}',
-            stage == null ? '–' : formatDistance(nav.stageRemaining), 'to next stop'),
-        _Stat('Climb', '${nav.stageAscentRemaining.round()} m', 'to next stop'),
+        _Stat('Day', stage == null ? '–' : '${stage.number}', 'of ${nav.tour.dayCount}'),
         _Stat('Tour', formatDistance(nav.remaining), 'to finish'),
         if (nav.speed != null && nav.speed! > 0.5)
           _Stat('Speed', '${(nav.speed! * 3.6).round()}', 'km/h'),

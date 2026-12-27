@@ -1,6 +1,8 @@
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/poi.dart';
+
 class MapStyle {
   final String id;
   final String label;
@@ -92,8 +94,12 @@ class Settings extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The one kind of place currently looked for, or null.
-  String? get lookFor => _prefs.getString('lookFor');
+  /// The one kind of day stop currently looked for, or null.
+  String? get lookFor {
+    final id = _prefs.getString('lookFor');
+    return id != null && (PoiCategory.byId(id)?.isDayStop ?? false) ? id : null;
+  }
+
   set lookFor(String? v) {
     v == null ? _prefs.remove('lookFor') : _prefs.setString('lookFor', v);
     notifyListeners();

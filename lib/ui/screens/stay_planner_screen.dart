@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
@@ -9,6 +10,7 @@ import 'package:provider/provider.dart';
 import '../../core/geo.dart';
 import '../../core/route_track.dart';
 import '../../models/poi.dart';
+import '../../models/tour.dart';
 import '../../state/app_state.dart';
 import '../../state/poi_manager.dart';
 import '../../state/tour_editor.dart';
@@ -16,12 +18,23 @@ import '../route_style.dart';
 import '../ui_utils.dart';
 import '../widgets/base_map.dart';
 import '../widgets/detour_info.dart';
+import '../widgets/night_widgets.dart';
 import '../widgets/poi_widgets.dart';
 
-/// Makes [p] an overnight stop behind a progress dialog.
-Future<void> sleepAtWithProgress(BuildContext context, TourEditor editor, PoiOnRoute p) async {
-  final exact = await runWithProgress(
-      context, 'Adding ${p.poi.name}…', () => editor.sleepAt(p));
+/// Makes [p] an overnight stop behind a progress dialog, in place of the
+/// night at waypoint [replace] if given.
+Future<void> sleepAtWithProgress(BuildContext context, TourEditor editor, PoiOnRoute p,
+    {String? replace}) async {
+  final bool exact;
+  try {
+    exact = await runWithProgress(context, 'Adding ${p.poi.name}…',
+        () => replace == null ? editor.sleepAt(p) : editor.replaceNight(replace, p));
+  } catch (_) {
+    if (context.mounted) {
+      showError(context, 'No route to ${p.poi.name}. The night stays where it was.');
+    }
+    return;
+  }
   if (!context.mounted) return;
   showInfo(
       context,
@@ -51,8 +64,11 @@ class StayPlannerScreen extends StatefulWidget {
   /// Overnight waypoint to plan from (default: the last one ahead).
   final String? after;
 
+  /// Overnight waypoint to find another place for.
+  final String? replace;
+
   const StayPlannerScreen(
-      {super.key, required this.editor, required this.pois, this.here, this.after});
+      {super.key, required this.editor, required this.pois, this.here, this.after, this.replace});
 
   @override
   State<StayPlannerScreen> createState() => _StayPlannerScreenState();
@@ -62,13 +78,16 @@ class _StayPlannerScreenState extends State<StayPlannerScreen> {
   final map = MapController();
   double? _here;
   String? _anchorId;
+  String? _replace;
   RangeValues _range = const RangeValues(40, 120);
+  double _max = 200;
 
   @override
   void initState() {
     super.initState();
     _here = widget.here;
     _anchorId = widget.after;
+    _startReplacing();
     widget.editor.addListener(_rebuild);
     widget.pois.addListener(_rebuild);
     if (_here == null) unawaited(_locate());
@@ -84,6 +103,29 @@ class _StayPlannerScreenState extends State<StayPlannerScreen> {
 
   void _rebuild() {
     if (mounted) setState(() {});
+  }
+
+  Stage? get _replaced => widget.editor.tour.stages
+      .where((s) => s.end.overnight && s.end.id == _replace)
+      .firstOrNull;
+
+  /// Starts at the beginning of that day, or at the rider if further on, and
+  /// looks around the present end of the day.
+  void _startReplacing() {
+    _replace = widget.replace;
+    final s = _replaced;
+    if (s == null) return;
+    final here = _here;
+    final end = s.startOffset + s.distance;
+    final riding = here != null && here > s.startOffset && here < end;
+    _anchorId = riding
+        ? 'here'
+        : s.number == 1
+            ? 'start'
+            : s.start.id;
+    final km = (end - (riding ? here : s.startOffset)) / 1000;
+    _max = math.max(200, ((km + 30) / 10).ceil() * 10);
+    _range = RangeValues(math.max(0, ((km - 20) / 10).floor() * 10), ((km + 20) / 10).ceil() * 10);
   }
 
   /// Uses the last known position, without asking for permission.
@@ -110,7 +152,7 @@ class _StayPlannerScreenState extends State<StayPlannerScreen> {
       if (here != null) _Anchor('here', 'My position', here),
     ];
     for (final s in tour.stages) {
-      if (s.end.overnight) {
+      if (s.end.overnight && s.end.id != _replace) {
         out.add(_Anchor(s.end.id, s.end.name ?? 'Night ${s.number}', s.startOffset + s.distance));
       }
     }
@@ -157,10 +199,12 @@ class _StayPlannerScreenState extends State<StayPlannerScreen> {
       ];
 
   Future<void> _sleepAt(PoiOnRoute p) async {
-    await sleepAtWithProgress(context, widget.editor, p);
+    await sleepAtWithProgress(context, widget.editor, p, replace: _replaced?.end.id);
     if (!mounted) return;
     final stop = widget.editor.tour.waypoints.where((w) => w.poiId == p.poi.id).lastOrNull;
-    _select(stop?.id);
+    if (stop == null) return;
+    _replace = null;
+    _select(stop.id);
   }
 
   Future<void> _details(PoiOnRoute p) => showModalBottomSheet<void>(
@@ -195,14 +239,23 @@ class _StayPlannerScreenState extends State<StayPlannerScreen> {
     final anchor = _anchor;
     final here = _here;
     final (from, to) = _window(anchor);
+    final taken = {
+      for (final w in widget.editor.tour.waypoints)
+        if (w.overnight) w.poiId,
+    };
     final found = [
       for (final p in widget.pois.placed(track))
-        if (p.poi.category == kind && p.along >= from && p.along <= to) p,
+        if (p.poi.category == kind &&
+            p.along >= from &&
+            p.along <= to &&
+            !taken.contains(p.poi.id))
+          p,
     ];
     final theme = Theme.of(context);
     final complete = widget.pois.covered(track, {kind}, from: from, to: to);
     return Scaffold(
-      appBar: AppBar(title: const Text('Plan nights')),
+      appBar: AppBar(
+          title: Text(_replaced == null ? 'Plan nights' : 'Place for night ${_replaced!.number}')),
       body: ListView(padding: const EdgeInsets.only(bottom: 32), children: [
         SizedBox(
           height: 220,
@@ -217,6 +270,7 @@ class _StayPlannerScreenState extends State<StayPlannerScreen> {
               ], simplificationTolerance: 0.6),
               MarkerLayer(markers: [
                 for (final p in found.take(200)) poiMarker(p.poi, onTap: () => _details(p)),
+                ...nightMarkers(widget.editor.tour),
               ]),
             ],
           ),
@@ -266,8 +320,8 @@ class _StayPlannerScreenState extends State<StayPlannerScreen> {
         ),
         RangeSlider(
           values: _range,
-          max: 200,
-          divisions: 20,
+          max: _max,
+          divisions: _max ~/ 10,
           labels: RangeLabels('${_range.start.round()} km', '${_range.end.round()} km'),
           onChanged: (v) {
             if (v.end - v.start >= 10) setState(() => _range = v);
@@ -317,11 +371,8 @@ class _StayPlannerScreenState extends State<StayPlannerScreen> {
           for (final s in widget.editor.tour.stages)
             if (s.end.overnight)
               ListTile(
-                leading: CircleAvatar(
-                    backgroundColor: dayColor(s.number),
-                    foregroundColor: Colors.white,
-                    child: Text('${s.number}')),
-                title: Text(s.end.name ?? 'Night ${s.number}'),
+                leading: NightBadge(s.end, number: s.number),
+                title: Text(nightName(s.end)),
                 subtitle: Text('${formatDistance(s.distance)} · ↑ ${s.ascent.round()} m'),
                 trailing: IconButton(
                   icon: const Icon(Icons.close),

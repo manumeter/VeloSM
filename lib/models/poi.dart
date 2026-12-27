@@ -70,6 +70,11 @@ class PoiCategory {
 
   bool get isSleep => sleepIds.contains(id);
 
+  /// Needed during the day. Shelters serve for a break as well as a night.
+  bool get isDayStop => !isSleep || id == 'shelter';
+
+  static final dayStops = [for (final c in all) if (c.isDayStop) c];
+
   bool matches(Map<String, String> tags) => filters.any((f) => f.matches(tags));
 
   static PoiCategory? byId(String id) {
