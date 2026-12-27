@@ -11,6 +11,7 @@ import '../../models/tour.dart';
 import '../../services/brouter_service.dart';
 import '../../state/app_state.dart';
 import '../../state/poi_manager.dart';
+import '../../state/settings.dart';
 import '../../state/tour_editor.dart';
 import '../route_style.dart';
 import '../ui_utils.dart';
@@ -22,6 +23,7 @@ import '../widgets/place_finder.dart';
 import '../widgets/poi_widgets.dart';
 import '../widgets/sign_widgets.dart';
 import 'navigation_screen.dart';
+import 'order_screen.dart';
 import 'own_place_screen.dart';
 import 'place_search_screen.dart';
 import 'stage_screen.dart';
@@ -393,6 +395,17 @@ class _TourScreenState extends State<TourScreen> {
     if (ok == true) editor.setProfile(profile, cycleRoutes);
   }
 
+  Future<void> _changeOrder() async {
+    final ids = await Navigator.push<List<String>>(
+        context, MaterialPageRoute(builder: (_) => OrderScreen(tour: tour)));
+    if (ids == null || !mounted) return;
+    final lost = editor.setOrder(ids);
+    if (lost > 0) {
+      showInfo(context, 'Removed $lost ${lost == 1 ? 'end of a day' : 'ends of days'} without a '
+          'place: the route changes there.');
+    }
+  }
+
   Future<void> _planNights() => Navigator.push<void>(
       context, MaterialPageRoute(builder: (_) => StayPlannerScreen(editor: editor, pois: pois)));
 
@@ -428,6 +441,8 @@ class _TourScreenState extends State<TourScreen> {
         await _downloadPois();
       case 'date':
         await _pickStartDate();
+      case 'order':
+        await _changeOrder();
       case 'reverse':
         editor.reverse();
       case 'gpx':
@@ -441,6 +456,7 @@ class _TourScreenState extends State<TourScreen> {
   @override
   Widget build(BuildContext context) {
     final stages = tour.stages;
+    final lookFor = PoiCategory.byId(context.watch<Settings>().lookFor ?? '');
     return Scaffold(
       appBar: AppBar(
         title: GestureDetector(onTap: () => _menu('rename'), child: Text(tour.name)),
@@ -461,13 +477,17 @@ class _TourScreenState extends State<TourScreen> {
           ),
           PopupMenuButton<String>(
             onSelected: _menu,
-            itemBuilder: (_) => const [
+            itemBuilder: (_) => [
+              if (tour.waypoints.length > 2)
+                const PopupMenuItem(value: 'order', child: Text('Change order')),
+              ...const [
               PopupMenuItem(value: 'profile', child: Text('Routing profile')),
               PopupMenuItem(value: 'pois', child: Text('Download places for offline use')),
               PopupMenuItem(value: 'date', child: Text('Set start date')),
               PopupMenuItem(value: 'reverse', child: Text('Reverse direction')),
               PopupMenuItem(value: 'rename', child: Text('Rename')),
               PopupMenuItem(value: 'gpx', child: Text('Export GPX')),
+              ],
             ],
           ),
         ],
@@ -518,6 +538,17 @@ class _TourScreenState extends State<TourScreen> {
                 padding: EdgeInsets.all(12),
                 child: Text('Search a place or long-press the map to set the start.'),
               ),
+            ),
+          ),
+        if (lookFor != null)
+          Positioned(
+            left: 12,
+            top: 72,
+            child: InputChip(
+              avatar: Icon(lookFor.icon, size: 18, color: lookFor.color),
+              label: Text(lookFor.label),
+              deleteButtonTooltipMessage: 'Hide',
+              onDeleted: () => context.read<Settings>().lookFor = null,
             ),
           ),
         Positioned(
@@ -610,6 +641,15 @@ class _TourScreenState extends State<TourScreen> {
             onPressed: tour.isComplete ? _planNights : null,
           ),
         ),
+        if (tour.waypoints.length > 2)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+            child: FilledButton.tonalIcon(
+              icon: const Icon(Icons.swap_vert),
+              label: const Text('Change order'),
+              onPressed: _changeOrder,
+            ),
+          ),
       ];
 
   List<Widget> _routesTab() {

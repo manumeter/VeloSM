@@ -161,12 +161,52 @@ class TourEditor extends ChangeNotifier {
   void toggleOvernight(int i) {
     if (i <= 0 || i >= tour.waypoints.length - 1) return;
     final w = tour.waypoints[i];
-    if (w.overnight && (w.onRoute || w.detour != null)) {
+    if (w.overnight && (w.onRoute || w.detour != null || w.poiId != null)) {
       removeWaypoint(i);
       return;
     }
     w.overnight = !w.overnight;
     _changed(reroute: false, geometry: false);
+  }
+
+  /// Visits the waypoints in the order of [ids]; others are removed. Keeps the
+  /// ways between places that stay neighbors. Returns how many ends of days
+  /// without a place were dropped because the route no longer leads there.
+  int setOrder(List<String> ids) {
+    final old = tour.waypoints;
+    final ways = {
+      for (var i = 0; i < tour.legs.length; i++) (old[i].id, old[i + 1].id): tour.legs[i],
+    };
+    final byId = {for (final w in old) w.id: w};
+    final order = [for (final id in ids) byId[id]!];
+
+    /// Whether the way from place [i] to the next one is still the same.
+    bool kept(int i) => i < 0 || i + 1 >= order.length || ways[(order[i].id, order[i + 1].id)] != null;
+    bool stays(int i) => kept(i - 1) && kept(i);
+    final lost = {
+      for (final (i, w) in order.indexed)
+        if (w.overnight && w.poiId == null && w.name == null && !stays(i)) w,
+    };
+    for (final (i, w) in order.indexed) {
+      if (stays(i)) continue;
+      w
+        ..onRoute = false
+        ..detour = null;
+    }
+    order.removeWhere(lost.contains);
+    order.first.overnight = false;
+    order.last.overnight = false;
+    tour.waypoints
+      ..clear()
+      ..addAll(order);
+    tour.legs
+      ..clear()
+      ..addAll([
+        for (var i = 1; i < order.length; i++) ways[(order[i - 1].id, order[i].id)],
+      ]);
+    legErrors.clear();
+    _changed();
+    return lost.length;
   }
 
   void renameWaypoint(int i, String? name) {

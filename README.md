@@ -11,6 +11,8 @@ builds for iOS.
   cycle routes: *Long routes* (default) stays on regional, national and EuroVelo routes for as
   long as possible, even if that takes longer; *Any route* counts local ones the same and is
   shorter, but changes often. Other profiles: safety, road bike, gravel, shortest.
+- **Change the order** of destinations by dragging them; only the ways that change are
+  recalculated.
 - **Follow signposted routes**: search EuroVelo, national, regional and local cycle
   routes (via [Waymarked Trails](https://cycling.waymarkedtrails.org)) and import one
   as a tour. Super-routes like EuroVelo 6 are assembled into one line: VeloSM picks one

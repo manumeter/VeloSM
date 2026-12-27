@@ -21,6 +21,7 @@ import 'package:velosm/services/storage.dart';
 import 'package:velosm/state/app_state.dart';
 import 'package:velosm/state/settings.dart';
 import 'package:velosm/ui/screens/navigation_screen.dart';
+import 'package:velosm/ui/screens/order_screen.dart';
 import 'package:velosm/ui/screens/own_place_screen.dart';
 import 'package:velosm/ui/screens/stay_planner_screen.dart';
 import 'package:velosm/ui/screens/tour_screen.dart';
@@ -297,6 +298,93 @@ void main() {
     expect(trip.waypoints[1].category, 'private');
     await editor.routeMissing();
     editor.dispose();
+  });
+
+  test('changing the order keeps unchanged ways and chosen nights', () async {
+    final trip = Tour(id: 'o', name: 'O', cycleRoutes: CycleRoutes.any, waypoints: [
+      for (final (i, id) in ['a', 'b', 'c', 'd', 'e'].indexed)
+        Waypoint(id: id, position: line[i * 100], name: id),
+    ], legs: [
+      for (var i = 0; i < 4; i++) Leg(points: line.sublist(i * 100, i * 100 + 101)),
+    ]);
+    final editor = TourEditor(app, trip);
+    editor.endDayAt(5000); // between a and b, stays
+    editor.endDayAt(25000); // between c and d, goes
+    final camp = Poi(id: 'n1', position: line[350], category: 'camping',
+        tags: const {'tourism': 'camp_site', 'name': 'Camp'});
+    await editor.sleepAt(PoiOnRoute(camp, 35000, 0));
+    final ids = [for (final w in trip.waypoints) w.id];
+    expect(ids.length, 8); // a, night, b, c, night, d, camp, e
+    final ab = trip.legs[0];
+
+    final lost = editor.setOrder([ids[0], ids[1], ids[2], 'd', ids[4], 'c', ids[6], 'e']);
+    expect(lost, 1);
+    expect([for (final w in trip.waypoints) w.name], ['a', null, 'b', 'd', 'c', 'Camp', 'e']);
+    expect(trip.legs[0], same(ab));
+    expect(trip.legs[5], isNotNull); // camp to e
+    expect(trip.legs.sublist(2, 5), everyElement(isNull));
+    await editor.routeMissing();
+    expect(trip.isComplete, isTrue);
+    expect(haversine(trip.legs[2]!.points.last, line[300]), lessThan(1));
+
+    editor.toggleOvernight(5); // the camp goes completely, not just its night
+    expect(trip.waypoints.length, 6);
+    editor.setOrder([ids[1], 'a', 'e']); // nights can't start a tour
+    expect(trip.stages.length, 1);
+    await editor.routeMissing();
+    editor.dispose();
+  });
+
+  testWidgets('places are dragged into another order', (t) async {
+    t.view.physicalSize = const Size(1200, 3600);
+    addTearDown(t.view.reset);
+    List<String>? result;
+    final trip = tour()..waypoints.last.name = 'Goal';
+    await t.pumpWidget(wrap(Builder(
+        builder: (c) => TextButton(
+            onPressed: () async => result = await Navigator.push<List<String>>(
+                c, MaterialPageRoute(builder: (_) => OrderScreen(tour: trip))),
+            child: const Text('go')))));
+    await t.tap(find.text('go'));
+    await t.pump();
+    await t.pump(const Duration(seconds: 1));
+    final handle = await t.startGesture(t.getCenter(find.byIcon(Icons.drag_handle).last));
+    await t.pump(const Duration(milliseconds: 200));
+    for (var i = 0; i < 10; i++) {
+      await handle.moveBy(const Offset(0, -11));
+      await t.pump(const Duration(milliseconds: 50));
+    }
+    await handle.up();
+    await t.pumpAndSettle();
+    expect(trip.waypoints.last.name, 'Goal'); // untouched until confirmed
+    await t.tap(find.text('Recalculate'));
+    await t.pump(const Duration(seconds: 1));
+    expect(result, ['a', 'c', 'b']);
+    await close(t);
+  });
+
+  testWidgets('day stops disappear from the map when nothing is looked for', (t) async {
+    t.view.physicalSize = const Size(1200, 3600);
+    addTearDown(t.view.reset);
+    app.settings.lookFor = 'atm';
+    await t.pumpWidget(wrap(TourScreen(tour: tour())));
+    await t.pump(const Duration(milliseconds: 500));
+    expect(find.byTooltip('Hide'), findsOneWidget);
+    await t.tap(find.text('Day stops'));
+    await t.pump(const Duration(milliseconds: 300));
+    await t.ensureVisible(find.byType(DropdownButtonFormField<String?>));
+    await t.tap(find.byType(DropdownButtonFormField<String?>));
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.text('Nothing').last);
+    await t.pump(const Duration(seconds: 1));
+    expect(app.settings.lookFor, isNull);
+    expect(find.byTooltip('Hide'), findsNothing);
+    app.settings.lookFor = 'atm';
+    await t.pump();
+    await t.tap(find.byTooltip('Hide'));
+    await t.pump();
+    expect(app.settings.lookFor, isNull);
+    await close(t);
   });
 
   testWidgets('a night is put on the map', (t) async {

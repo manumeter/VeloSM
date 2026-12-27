@@ -260,6 +260,8 @@ class NavigationController extends ChangeNotifier {
   /// Loads the places currently looked for on the road ahead.
   Future<void> fetchLookFor() async {
     final cat = app.settings.lookFor;
+    _refreshUpcoming();
+    notifyListeners();
     if (cat == null) return;
     await pois.download(track, {cat}, from: along, to: dayStopsEnd);
   }

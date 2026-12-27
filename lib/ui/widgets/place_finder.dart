@@ -18,6 +18,7 @@ class LookForField extends StatelessWidget {
   Widget build(BuildContext context) {
     final settings = context.watch<Settings>();
     return DropdownButtonFormField<String?>(
+      key: ValueKey(settings.lookFor),
       initialValue: settings.lookFor,
       isExpanded: true,
       decoration: const InputDecoration(
