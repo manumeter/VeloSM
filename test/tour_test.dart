@@ -1,6 +1,8 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:velosm/core/geo.dart';
 import 'package:velosm/core/gpx.dart';
+import 'package:velosm/core/route_track.dart';
 import 'package:velosm/core/stage_planner.dart';
 import 'package:velosm/models/tour.dart';
 
@@ -80,42 +82,64 @@ void main() {
     expect(t.waypoints.length, 4);
   });
 
-  test('planDays splits evenly and keeps user stops', () {
-    final t = sampleTour()..waypoints[1].overnight = true; // user stop at 100 km
-    final n = StagePlanner.planDays(t, 70000);
-    // 100 km → 1 day (round(1.43)=1); 200 km → 3 days.
-    expect(n, 2);
-    final s = t.stages;
-    expect(s.length, 4);
-    expect(s[0].distance, closeTo(100000, 100));
-    for (final d in s.skip(1)) {
-      expect(d.distance, closeTo(66667, 200));
-    }
-    // Re-planning removes the previous automatic stops first.
-    StagePlanner.planDays(t, 150000);
+  Leg line(LatLng a, LatLng b, {double ele = 400}) =>
+      Leg(points: [a, lerpLatLng(a, b, 0.5), b], elevations: [ele, ele + 50, ele]);
+
+  test('a stay leads the route to the place and can be removed again', () {
+    final t = sampleTour();
+    final track = RouteTrack.fromTour(t);
+    final before = t.legs[1]!.points;
+    const camp = LatLng(46.35, 8.02);
+    final entry = track.pointAt(148000), exit = track.pointAt(152000);
+    final wp = StagePlanner.insertStay(
+        t, DetourPlan(148000, 152000, line(entry, camp), line(camp, exit)), camp,
+        name: 'Camping', poiId: 'n1')!;
+    expect(wp.overnight, isTrue);
     expect(t.stages.length, 2);
-    expect(t.waypoints.where((w) => w.auto), isEmpty);
+    expect(t.stages.first.end.position, camp);
+    expect(t.legs[1]!.points.last, camp);
+    expect(t.legs[1]!.hasElevation, isTrue);
+    expect(t.distance, greaterThan(300000));
+
+    final stored = Tour.fromJson(t.toJson());
+    StagePlanner.removeWaypoint(stored, 2);
+    expect(stored.legs.length, 3);
+    expect(stored.distance, closeTo(300000, 150));
+    expect(stored.legs[1]!.points.first.latitude, closeTo(before.first.latitude, 1e-5));
+  });
+
+  test('removing an on-route stop keeps the route, a via point reroutes', () {
+    final t = sampleTour();
+    StagePlanner.splitAt(t, 150000);
+    StagePlanner.removeWaypoint(t, 2);
+    expect(t.isComplete, isTrue);
     expect(t.distance, closeTo(300000, 100));
+    StagePlanner.removeWaypoint(t, 1);
+    expect(t.legs.first, isNull);
   });
 
-  test('planDays snaps to campsites near the ideal position', () {
+  test('reroute keeps the way ridden and drops skipped via points', () {
     final t = sampleTour();
-    final n = StagePlanner.planDays(t, 100000, candidates: const [
-      StopCandidate(92000, 'Camping Nord'),
-      StopCandidate(140000, 'Too far'),
-      StopCandidate(205000, 'Camping Süd'),
-    ]);
-    expect(n, 2);
-    final s = t.stages;
-    expect(s[0].distance, closeTo(92000, 100));
-    expect(s[0].end.name, 'Camping Nord');
-    expect(s[1].end.name, 'Camping Süd');
+    final track = RouteTrack.fromTour(t);
+    const here = LatLng(45.95, 8.05);
+    StagePlanner.reroute(t,
+        leave: 90000,
+        rejoin: 110000,
+        ridden: const [LatLng(45.85, 8.03), here],
+        fresh: line(here, track.pointAt(110000)));
+    expect(t.waypoints.map((w) => w.id), isNot(contains('w1000')));
+    expect(t.waypoints.length, 4);
+    expect(t.waypoints[1].position, here);
+    expect(t.legs[0]!.source, LegSource.track);
+    expect(t.legs[0]!.points.length, greaterThan(900));
+    expect(t.legs[0]!.points, contains(const LatLng(45.85, 8.03)));
+    expect(t.legs[1]!.points.last.latitude, closeTo(t.waypoints[2].position.latitude, 1e-6));
   });
 
-  test('planDays requires a routed tour', () {
-    final t = sampleTour();
-    t.legs[0] = null;
-    expect(() => StagePlanner.planDays(t, 50000), throwsStateError);
+  test('stops of version 1.0 files stay removable', () {
+    final j = sampleTour().toJson();
+    (j['waypoints'] as List)[1]['auto'] = true;
+    expect(Tour.fromJson(j).waypoints[1].onRoute, isTrue);
   });
 
   group('GPX', () {

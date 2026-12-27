@@ -2,6 +2,10 @@ import 'package:flutter/foundation.dart';
 
 import '../models/tour.dart';
 import '../services/brouter_service.dart';
+import '../services/long_router.dart';
+import '../services/rough_route_service.dart';
+import '../services/sign_service.dart';
+import '../services/symbol_store.dart';
 import '../services/geocoding_service.dart';
 import '../services/http.dart';
 import '../services/overpass_service.dart';
@@ -23,6 +27,11 @@ class AppState extends ChangeNotifier {
 
   BRouterService get brouter => BRouterService(http, settings.brouterUrl);
   OverpassService get overpass => OverpassService(http, settings.overpassServers);
+  SignService get signs => SignService(http);
+  late final SymbolStore symbols = SymbolStore(http, repo.root);
+
+  LongRouter newRouter() => LongRouter(brouter, RoughRouteService(http).route);
+
   GeocodingService get geocoding => GeocodingService(http);
   WaymarkedService get waymarked => WaymarkedService(http);
 

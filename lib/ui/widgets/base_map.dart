@@ -18,6 +18,7 @@ class BaseMap extends StatelessWidget {
   final LongPressCallback? onLongPress;
   final PositionCallback? onPositionChanged;
   final VoidCallback? onMapReady;
+  final void Function(MapEvent)? onMapEvent;
   final bool interactive;
 
   const BaseMap({
@@ -31,6 +32,7 @@ class BaseMap extends StatelessWidget {
     this.onLongPress,
     this.onPositionChanged,
     this.onMapReady,
+    this.onMapEvent,
     this.interactive = true,
   });
 
@@ -50,6 +52,7 @@ class BaseMap extends StatelessWidget {
         onLongPress: onLongPress,
         onPositionChanged: onPositionChanged,
         onMapReady: onMapReady,
+        onMapEvent: onMapEvent,
         interactionOptions: InteractionOptions(
           flags: interactive
               ? InteractiveFlag.all & ~InteractiveFlag.rotate

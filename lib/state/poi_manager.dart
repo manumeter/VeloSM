@@ -21,6 +21,7 @@ class PoiManager extends ChangeNotifier {
   double progress = 0;
   String? error;
   bool _cancel = false;
+  bool _disposed = false;
 
   static const double chunkLength = 20000;
   static const int chunksPerRequest = 6;
@@ -145,6 +146,17 @@ class PoiManager extends ChangeNotifier {
   }
 
   void cancel() => _cancel = true;
+
+  @override
+  void notifyListeners() {
+    if (!_disposed) super.notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = _cancel = true;
+    super.dispose();
+  }
 
   /// Searches around a single point (e.g. around a stage end) and adds the
   /// results to the cache. Returns the POIs found.

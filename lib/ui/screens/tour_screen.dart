@@ -6,21 +6,23 @@ import 'package:latlong2/latlong.dart';
 import 'package:provider/provider.dart';
 
 import '../../core/geo.dart';
-import '../../core/stage_planner.dart';
 import '../../models/poi.dart';
 import '../../models/tour.dart';
 import '../../services/brouter_service.dart';
 import '../../state/app_state.dart';
 import '../../state/poi_manager.dart';
 import '../../state/tour_editor.dart';
+import '../route_style.dart';
 import '../ui_utils.dart';
 import '../widgets/base_map.dart';
+import '../widgets/detour_info.dart';
+import '../widgets/place_finder.dart';
 import '../widgets/poi_widgets.dart';
+import '../widgets/sign_widgets.dart';
 import 'navigation_screen.dart';
 import 'place_search_screen.dart';
 import 'stage_screen.dart';
-
-const stageColors = [Color(0xFF1565C0), Color(0xFF8E24AA)];
+import 'stay_planner_screen.dart';
 
 String dayDate(Tour tour, int dayNumber) {
   final start = tour.startDate;
@@ -30,7 +32,10 @@ String dayDate(Tour tour, int dayNumber) {
   return '${wd[d.weekday - 1]} ${d.day}.${d.month}.';
 }
 
-/// Tour planner: map with waypoints and route, list of days.
+enum _Tab { days, routes, places }
+
+/// Tour planner: map with waypoints and route; days, signposted routes
+/// followed and places along the way.
 class TourScreen extends StatefulWidget {
   final Tour tour;
 
@@ -45,7 +50,7 @@ class _TourScreenState extends State<TourScreen> {
   late final PoiManager pois;
   final map = MapController();
   int? _moving;
-  bool _showPois = true;
+  _Tab _tab = _Tab.days;
   LatLngBounds? _visible;
   double _zoom = 5;
 
@@ -107,13 +112,7 @@ class _TourScreenState extends State<TourScreen> {
             pattern: StrokePattern.dashed(segments: const [8, 8]),
           ));
         } else {
-          lines.add(Polyline(
-            points: leg.points,
-            color: stageColors[(s.number - 1) % 2],
-            strokeWidth: 5,
-            borderColor: Colors.white,
-            borderStrokeWidth: 1.5,
-          ));
+          lines.addAll(routeLines(leg.points, color: dayColor(s.number), width: 5));
         }
       }
     }
@@ -124,17 +123,17 @@ class _TourScreenState extends State<TourScreen> {
   List<Widget> _layers() {
     return [
       PolylineLayer(polylines: _routeLines(), simplificationTolerance: 0.6),
-      if (_showPois) MarkerLayer(markers: _poiMarkers()),
+      MarkerLayer(markers: _poiMarkers()),
       MarkerLayer(markers: _waypointMarkers()),
     ];
   }
 
   List<Marker> _poiMarkers() {
-    if (_zoom < 11 || _visible == null) return const [];
-    final cats = context.read<AppState>().settings.poiCategories;
+    final cat = context.read<AppState>().settings.lookFor;
+    if (_zoom < 11 || _visible == null || cat == null) return const [];
     final out = <Marker>[];
     for (final p in pois.placed(editor.track)) {
-      if (!cats.contains(p.poi.category) || !_visible!.contains(p.poi.position)) continue;
+      if (p.poi.category != cat || !_visible!.contains(p.poi.position)) continue;
       out.add(poiMarker(p.poi, size: 26, onTap: () => _poiTapped(p)));
       if (out.length > 300) break;
     }
@@ -169,6 +168,8 @@ class _TourScreenState extends State<TourScreen> {
     ];
   }
 
+  String _wpName(int i) => tour.waypoints[i].name ?? 'waypoint ${i + 1}';
+
   void _onTap(TapPosition _, LatLng p) {
     if (_moving != null) {
       editor.moveWaypoint(_moving!, p);
@@ -177,7 +178,7 @@ class _TourScreenState extends State<TourScreen> {
   }
 
   Future<void> _onLongPress(TapPosition _, LatLng p) async {
-    final leg = editor.nearestLeg(p, radius: 3000);
+    final leg = editor.bestLeg(p);
     final onRoute = tour.legs.isEmpty ? null : editor.track.nearest(p, radius: 300);
     final action = await showModalBottomSheet<String>(
       context: context,
@@ -192,7 +193,7 @@ class _TourScreenState extends State<TourScreen> {
             ListTile(
               leading: const Icon(Icons.alt_route),
               title: const Text('Route via this point'),
-              subtitle: Text('Inserted between waypoint ${leg + 1} and ${leg + 2}'),
+              subtitle: Text('Between ${_wpName(leg)} and ${_wpName(leg + 1)}'),
               onTap: () => Navigator.pop(ctx, 'insert'),
             ),
           if (tour.waypoints.isNotEmpty)
@@ -230,13 +231,15 @@ class _TourScreenState extends State<TourScreen> {
   }
 
   Future<void> _searchNearby(LatLng p) async {
-    final cats = await pickCategories(context, context.read<AppState>().settings.poiCategories);
+    final settings = context.read<AppState>().settings;
+    final cats = await pickCategories(
+        context, {settings.lookFor ?? PoiCategory.all.first.id}, single: true);
     if (cats == null || !mounted) return;
     try {
       final found = await runWithProgress(
           context, 'Searching nearby…', () => pois.searchAround(p, 5000, cats));
+      settings.lookFor = cats.first;
       if (mounted) showInfo(context, '${found.length} places found within 5 km.');
-      setState(() => _showPois = true);
       map.move(p, 13);
     } catch (e) {
       if (mounted) showError(context, e.toString());
@@ -293,20 +296,20 @@ class _TourScreenState extends State<TourScreen> {
   }
 
   Future<void> _poiTapped(PoiOnRoute p) async {
-    final canStop = {'camping', 'accommodation', 'shelter'}.contains(p.poi.category);
     await showModalBottomSheet<void>(
       context: context,
       builder: (ctx) => PoiDetails(
         poi: p.poi,
         onRoute: p,
+        detour: p.offset > 40 ? DetourInfo(editor: editor, place: p) : null,
         actions: [
-          if (canStop)
+          if (p.poi.cat.isSleep)
             FilledButton.icon(
               icon: const Icon(Icons.bedtime),
-              label: const Text('End day here'),
+              label: const Text('Sleep here'),
               onPressed: () {
                 Navigator.pop(ctx);
-                editor.endDayAt(p.along, name: p.poi.name);
+                unawaited(sleepAtWithProgress(context, editor, p));
               },
             ),
           OutlinedButton.icon(
@@ -314,7 +317,7 @@ class _TourScreenState extends State<TourScreen> {
             label: const Text('Route via'),
             onPressed: () {
               Navigator.pop(ctx);
-              final leg = editor.nearestLeg(p.poi.position, radius: 20000);
+              final leg = editor.bestLeg(p.poi.position);
               if (leg != null) editor.insertWaypoint(leg, p.poi.position, name: p.poi.name);
             },
           ),
@@ -364,64 +367,8 @@ class _TourScreenState extends State<TourScreen> {
     if (ok == true) editor.setProfile(profile, stick);
   }
 
-  Future<void> _planDays() async {
-    if (!tour.isComplete) {
-      showError(context, 'Wait until all legs are routed.');
-      return;
-    }
-    final settings = context.read<AppState>().settings;
-    var km = settings.dayLengthKm;
-    var preferCamping = false, preferLodging = false;
-    final ok = await showDialog<bool>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, set) => AlertDialog(
-          title: const Text('Split into days'),
-          content: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text('${km.round()} km per day → about '
-                '${(tour.distance / 1000 / km).round().clamp(1, 9999)} days'),
-            Slider(
-              value: km,
-              min: 20,
-              max: 250,
-              divisions: 46,
-              label: '${km.round()} km',
-              onChanged: (v) => set(() => km = v),
-            ),
-            CheckboxListTile(
-              title: const Text('Prefer stopping at campsites'),
-              value: preferCamping,
-              onChanged: (v) => set(() => preferCamping = v!),
-            ),
-            CheckboxListTile(
-              title: const Text('Prefer stopping at hotels / hostels'),
-              value: preferLodging,
-              onChanged: (v) => set(() => preferLodging = v!),
-            ),
-            const Text('Your own overnight stops are kept.', style: TextStyle(fontSize: 12)),
-          ]),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Split')),
-          ],
-        ),
-      ),
-    );
-    if (ok != true || !mounted) return;
-    settings.dayLengthKm = km;
-    final wanted = {if (preferCamping) 'camping', if (preferLodging) 'accommodation'};
-    if (wanted.isNotEmpty && !pois.covered(editor.track, wanted)) {
-      await runWithProgress(context, 'Downloading places along the route…',
-          () => pois.download(editor.track, wanted));
-      if (pois.error != null && mounted) showError(context, pois.error!);
-    }
-    final candidates = [
-      for (final p in pois.placed(editor.track))
-        if (wanted.contains(p.poi.category)) StopCandidate(p.along, p.poi.name),
-    ];
-    final n = editor.planDays(km * 1000, candidates: candidates);
-    if (mounted) showInfo(context, 'Tour split into ${tour.dayCount} days ($n new stops).');
-  }
+  Future<void> _planNights() => Navigator.push<void>(
+      context, MaterialPageRoute(builder: (_) => StayPlannerScreen(editor: editor, pois: pois)));
 
   Future<void> _downloadPois() async {
     final settings = context.read<AppState>().settings;
@@ -429,7 +376,6 @@ class _TourScreenState extends State<TourScreen> {
         title: 'Download places along the route');
     if (cats == null) return;
     settings.poiCategories = cats;
-    setState(() => _showPois = true);
     await pois.download(editor.track, cats);
     if (pois.error != null && mounted) showError(context, pois.error!);
   }
@@ -452,10 +398,6 @@ class _TourScreenState extends State<TourScreen> {
         if (n != null) editor.renameTour(n);
       case 'profile':
         await _chooseProfile();
-      case 'days':
-        await _planDays();
-      case 'cleardays':
-        editor.clearAutoDays();
       case 'pois':
         await _downloadPois();
       case 'date':
@@ -486,16 +428,16 @@ class _TourScreenState extends State<TourScreen> {
                     await editor.save();
                     if (!context.mounted) return;
                     Navigator.push(context,
-                        MaterialPageRoute(builder: (_) => NavigationScreen(tour: tour)));
+                        MaterialPageRoute(
+                            builder: (_) =>
+                                NavigationScreen(tour: tour, editor: editor, pois: pois)));
                   },
           ),
           PopupMenuButton<String>(
             onSelected: _menu,
             itemBuilder: (_) => const [
               PopupMenuItem(value: 'profile', child: Text('Routing profile')),
-              PopupMenuItem(value: 'days', child: Text('Split into days')),
-              PopupMenuItem(value: 'cleardays', child: Text('Remove automatic day splits')),
-              PopupMenuItem(value: 'pois', child: Text('Download places along route')),
+              PopupMenuItem(value: 'pois', child: Text('Download places for offline use')),
               PopupMenuItem(value: 'date', child: Text('Set start date')),
               PopupMenuItem(value: 'reverse', child: Text('Reverse direction')),
               PopupMenuItem(value: 'rename', child: Text('Rename')),
@@ -562,17 +504,10 @@ class _TourScreenState extends State<TourScreen> {
               onPressed: _fitTour,
               child: const Icon(Icons.fit_screen),
             ),
-            const SizedBox(height: 8),
-            FloatingActionButton.small(
-              heroTag: 'pois',
-              tooltip: 'Show places',
-              onPressed: () => setState(() => _showPois = !_showPois),
-              child: Icon(_showPois ? Icons.place : Icons.location_off),
-            ),
           ]),
         ),
         DraggableScrollableSheet(
-          initialChildSize: 0.28,
+          initialChildSize: 0.34,
           minChildSize: 0.12,
           maxChildSize: 0.85,
           builder: (ctx, scroll) => Material(
@@ -582,23 +517,45 @@ class _TourScreenState extends State<TourScreen> {
               controller: scroll,
               padding: EdgeInsets.zero,
               children: [
-                Center(
-                  child: Container(
-                    margin: const EdgeInsets.symmetric(vertical: 8),
-                    width: 36,
-                    height: 4,
-                    decoration: BoxDecoration(
-                        color: Colors.grey, borderRadius: BorderRadius.circular(2)),
-                  ),
-                ),
+                const SheetHandle(),
                 _Summary(editor: editor, pois: pois, onRetry: (i) => editor.retryLeg(i)),
-                for (final s in stages) _StageTile(tour: tour, stage: s, open: () => _openStage(s)),
+                ..._legProblems(),
                 if (stages.isEmpty)
                   const Padding(
                     padding: EdgeInsets.all(16),
-                    child: Text('Add at least two waypoints to create a route.'),
+                    child: Text('Add a start and a destination, then the places you want to '
+                        'visit or the ways the route should take.'),
+                  )
+                else ...[
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: SegmentedButton<_Tab>(
+                      showSelectedIcon: false,
+                      segments: const [
+                        ButtonSegment(value: _Tab.days, label: Text('Days')),
+                        ButtonSegment(value: _Tab.routes, label: Text('Routes')),
+                        ButtonSegment(value: _Tab.places, label: Text('Places')),
+                      ],
+                      selected: {_tab},
+                      onSelectionChanged: (v) => setState(() => _tab = v.first),
+                    ),
                   ),
-                ..._legProblems(),
+                  ...switch (_tab) {
+                    _Tab.days => _daysTab(stages),
+                    _Tab.routes => _routesTab(),
+                    _Tab.places => [
+                        PlaceFinder(
+                          track: editor.track,
+                          pois: pois,
+                          from: 0,
+                          to: editor.track.length,
+                          origin: 0,
+                          onTap: _poiTapped,
+                          onSearch: _searchPlaces,
+                        ),
+                      ],
+                  },
+                ],
                 const SizedBox(height: 24),
               ],
             ),
@@ -606,6 +563,64 @@ class _TourScreenState extends State<TourScreen> {
         ),
       ]),
     );
+  }
+
+  List<Widget> _daysTab(List<Stage> stages) => [
+        for (final s in stages) _StageTile(tour: tour, stage: s, open: () => _openStage(s)),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          child: FilledButton.tonalIcon(
+            icon: const Icon(Icons.bedtime),
+            label: const Text('Plan nights'),
+            onPressed: tour.isComplete ? _planNights : null,
+          ),
+        ),
+      ];
+
+  List<Widget> _routesTab() {
+    final sections = editor.sections;
+    final signed = sections.where((s) => s.sign != null).fold(0.0, (d, s) => d + s.length);
+    return [
+      if (editor.lookingUpSigns)
+        const Padding(
+          padding: EdgeInsets.fromLTRB(16, 12, 16, 4),
+          child: Row(children: [
+            SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
+            SizedBox(width: 8),
+            Text('Looking up signposted routes…'),
+          ]),
+        )
+      else if (editor.signError != null)
+        ListTile(
+          leading: const Icon(Icons.cloud_off),
+          title: const Text('Signposted routes could not be loaded completely.'),
+          trailing: TextButton(onPressed: editor.lookUpSigns, child: const Text('Retry')),
+        ),
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+        child: Text('${formatDistance(signed)} of ${formatDistance(tour.distance)} '
+            'on signposted routes'),
+      ),
+      for (final s in sections)
+        SectionTile(s, onTap: () {
+          final t = editor.track;
+          fitTo(
+              map,
+              [
+                t.pointAt(s.from),
+                for (var i = 0; i < t.points.length; i++)
+                  if (t.cumulative[i] > s.from && t.cumulative[i] < s.to) t.points[i],
+                t.pointAt(s.to),
+              ],
+              padding: const EdgeInsets.fromLTRB(40, 100, 40, 260));
+        }),
+    ];
+  }
+
+  Future<void> _searchPlaces() async {
+    final cat = context.read<AppState>().settings.lookFor;
+    if (cat == null) return;
+    await pois.download(editor.track, {cat});
   }
 
   CameraFit? _initialFit() {
@@ -643,7 +658,7 @@ class _TourScreenState extends State<TourScreen> {
   }
 
   Future<void> _askAddPlace(LatLng p, String name) async {
-    final leg = editor.nearestLeg(p, radius: 30000);
+    final leg = editor.bestLeg(p);
     final v = await showModalBottomSheet<String>(
       context: context,
       builder: (ctx) => SafeArea(
@@ -712,7 +727,13 @@ class _Summary extends StatelessWidget {
             child: Row(children: [
               const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)),
               const SizedBox(width: 8),
-              Text('Routing… ${editor.missingLegs} legs left'),
+              Expanded(
+                child: Text([
+                  'Routing… ${editor.missingLegs} ${editor.missingLegs == 1 ? 'leg' : 'legs'} left',
+                  if (editor.legProgress != null)
+                    'long leg ${(editor.legProgress! * 100).round()} %',
+                ].join(' · ')),
+              ),
             ]),
           ),
         if (pois.downloading)
@@ -745,7 +766,7 @@ class _StageTile extends StatelessWidget {
     final date = dayDate(tour, stage.number);
     return ListTile(
       leading: CircleAvatar(
-        backgroundColor: stageColors[(stage.number - 1) % 2],
+        backgroundColor: dayColor(stage.number),
         foregroundColor: Colors.white,
         child: Text('${stage.number}'),
       ),
@@ -824,7 +845,7 @@ class _WaypointIcon extends StatelessWidget {
 
 /// Dialog for choosing POI categories.
 Future<Set<String>?> pickCategories(BuildContext context, Set<String> initial,
-    {String title = 'What are you looking for?'}) {
+    {String title = 'What are you looking for?', bool single = false}) {
   var sel = {...initial};
   return showDialog<Set<String>>(
     context: context,
@@ -838,7 +859,10 @@ Future<Set<String>?> pickCategories(BuildContext context, Set<String> initial,
                 avatar: Icon(c.icon, size: 18, color: c.color),
                 label: Text(c.label),
                 selected: sel.contains(c.id),
-                onSelected: (v) => set(() => v ? sel.add(c.id) : sel.remove(c.id)),
+                onSelected: (v) => set(() {
+                  if (single) sel.clear();
+                  v ? sel.add(c.id) : sel.remove(c.id);
+                }),
               ),
           ]),
         ),

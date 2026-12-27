@@ -15,20 +15,21 @@ builds for iOS.
   as a tour. Super-routes like EuroVelo 6 are assembled into one line: VeloSM picks one
   path through parallel alternatives (e.g. both Danube banks), drops stray mapping
   fragments, and turns unmapped gaps into legs that are routed automatically.
-- **Days (stages)**: mark any waypoint as an overnight stop, use "End day here" on a
-  campsite, or let *Split into days* divide the tour into ~N km days. Optionally, splits
-  snap to nearby campsites or hotels. Each day shows distance, climbing, an elevation
-  profile and dates (if a start date is set).
-- **Places along the route**: drinking water, toilets, showers, supermarkets, bakeries,
-  restaurants, campsites, accommodation, shelters, bike shops/repair stations,
-  pharmacies, ATMs and train stations, from OpenStreetMap via the Overpass API. They are
-  downloaded per route section and **stored on the device**, so they work offline.
-- **Navigation**: GPS position matched to the tour, turn hints, off-route warning,
-  remaining distance and climbing for the day, and a **"Coming up" list**. For each
-  place it shows how far ahead it is, how far off the route, and the estimated detour
-  there and back. "Exact detour" calculates the real cycling distance. Places for the
-  next 60 km load automatically while online. A *Simulate ride* option lets you try
-  this without GPS.
+- **Long legs**: public routing servers abort long searches. VeloSM retries, uses BRouter's
+  quick approximate search and, for very long legs, routes piece by piece. Start, destination
+  and a few places in between are enough, even for 2000 km.
+- **Signposted routes you follow**: the *Routes* tab lists every section of the tour with the
+  symbol of the route it follows, including the stretches without signs.
+- **Nights, planned when you want**: *Plan nights* lists campsites, hostels, hotels or shelters
+  with distance and climb from the previous night and from your position. Pick one, and the
+  list continues from there. The route then leads via the place; removing the stop restores it.
+- **Places**: look for one kind at a time (water, toilets, food, bike shops, ...), with distance,
+  climb and detour. Tapping a place calculates the exact detour. Results are **stored on the
+  device**, so they work offline.
+- **Navigation**: the map follows the position and turns with the riding direction (optional).
+  Shows turns, the signposted route being followed, for how long, and which one comes next.
+  Leaving the route changes nothing until you tap *Reroute*; the way ridden meanwhile becomes
+  part of the tour, so it ends up as the route you really took. *Simulate ride* works without GPS.
 - **GPX import/export**: each track in a GPX file becomes one day; export writes one
   track per day plus overnight stops and (optionally) the downloaded places.
 - Map styles: CyclOSM, OpenStreetMap, OpenTopoMap, or a custom tile URL (e.g.
@@ -50,7 +51,7 @@ flutter build ipa                             # iOS (on macOS with Xcode)
 
 | Path | Contents |
 | --- | --- |
-| `lib/core/` | Pure Dart logic: geo math, route matching + spatial index (`route_track.dart`), day planning, GPX, compact polyline storage, assembly of route relations |
+| `lib/core/` | Pure Dart logic: geo math, route matching + spatial index (`route_track.dart`), overnight stops and rerouting, signposted sections, GPX, compact polyline storage, assembly of route relations |
 | `lib/models/` | Tour / waypoint / leg / stage, POI categories |
 | `lib/services/` | BRouter, Overpass, Nominatim, Waymarked Trails clients; JSON file storage |
 | `lib/state/` | App state, settings, tour editor (background routing), POI download/cache, navigation |
@@ -84,10 +85,15 @@ policies and consider your own instances. All of these can be changed in Setting
   (custom tile URL setting).
 - **BRouter** (`brouter.de`): public instance; self-hosting is easy (BRouter server +
   rd5 segment files). The server URL is configurable.
+- **OSRM** (`routing.openstreetmap.de`, FOSSGIS): rough route used to cut very long legs into
+  pieces, only when BRouter can't route them at once.
 - **Overpass API**: list of servers is configurable; requests are batched (about 120 km
   of route per request) and results are cached per tour.
 - **Nominatim**: used only for explicit searches (no search-as-you-type), as its
   policy requires.
-- **Waymarked Trails**: used for route search and import.
+- **Waymarked Trails**: used for route search and import, and to find the signposted routes a
+  tour follows (two small requests per 15 km, stored with the tour) and their symbols.
 
 Map data © OpenStreetMap contributors (ODbL).
+
+App icon proposals are in `design/icons/`.

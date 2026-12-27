@@ -105,6 +105,12 @@ class SettingsScreen extends StatelessWidget {
         ),
         const _Header('Navigation'),
         SwitchListTile(
+          title: const Text('Turn the map with the riding direction'),
+          subtitle: const Text('Off: north is always up'),
+          value: s.headingUp,
+          onChanged: (v) => s.headingUp = v,
+        ),
+        SwitchListTile(
           title: const Text('Keep screen on while navigating'),
           value: s.keepScreenOn,
           onChanged: (v) => s.keepScreenOn = v,

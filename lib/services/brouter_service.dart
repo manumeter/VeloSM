@@ -35,7 +35,8 @@ class BRouterService {
 
   BRouterService(this.http, this.baseUrl);
 
-  Uri buildUri(List<LatLng> points, String profile, {bool stickToCycleRoutes = false}) {
+  Uri buildUri(List<LatLng> points, String profile,
+      {bool stickToCycleRoutes = false, bool approximate = false}) {
     final lonlats = points
         .map((p) => '${p.longitude.toStringAsFixed(6)},${p.latitude.toStringAsFixed(6)}')
         .join('|');
@@ -50,37 +51,44 @@ class BRouterService {
       // of signposted cycle route relations (lcn/rcn/ncn/icn).
       if (stickToCycleRoutes && profile.startsWith('trekking'))
         'profile:stick_to_cycleroutes': '1',
+      // Skips the exact second pass: far less work, almost the same route.
+      if (approximate) 'profile:pass2coefficient': '-1',
     };
     return Uri.parse('$base/brouter').replace(queryParameters: params);
   }
 
   Future<Leg> route(LatLng from, LatLng to,
-      {required String profile, bool stickToCycleRoutes = false}) async {
-    final uri = buildUri([from, to], profile, stickToCycleRoutes: stickToCycleRoutes);
+      {required String profile,
+      bool stickToCycleRoutes = false,
+      bool approximate = false}) async {
+    final uri = buildUri([from, to], profile,
+        stickToCycleRoutes: stickToCycleRoutes, approximate: approximate);
     final String body;
     try {
-      body = await http.get(uri, timeout: const Duration(seconds: 150));
+      body = await http.get(uri, timeout: const Duration(seconds: 60));
     } on HttpStatusException catch (e) {
-      throw ServiceException(_explain(e.message));
+      if (e.status == 429 || e.status >= 500) throw ServerBusyException(e.message);
+      throw _explain(e.message);
     }
     return parse(body);
   }
 
-  static String _explain(String msg) {
+  static ServiceException _explain(String msg) {
     if (msg.contains('not mapped') || msg.contains('position not')) {
-      return 'A waypoint is too far from any road or path. Move it closer to a road.';
+      return const ServiceException(
+          'A waypoint is too far from any road or path. Move it closer to a road.');
     }
     if (msg.contains('watchdog') || msg.contains('timeout')) {
-      return 'Routing took too long. Add intermediate waypoints to shorten this leg.';
+      return const ServerBusyException('The routing server is overloaded at the moment.');
     }
-    return msg;
+    return ServiceException(msg);
   }
 
   /// Parses a BRouter GeoJSON answer into a leg.
   static Leg parse(String body) {
     final trimmed = body.trimLeft();
     if (!trimmed.startsWith('{')) {
-      throw ServiceException(_explain(trimmed.split('\n').first));
+      throw _explain(trimmed.split('\n').first);
     }
     final json = jsonDecode(trimmed) as Map<String, dynamic>;
     final features = json['features'] as List? ?? const [];

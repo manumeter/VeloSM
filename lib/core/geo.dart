@@ -74,6 +74,12 @@ LatLng fromWebMercator(double x, double y) {
   return LatLng(lat, lon);
 }
 
+/// WGS84 to spherical web-mercator (EPSG:3857) meters.
+(double, double) toWebMercator(LatLng p) => (
+      p.longitude * math.pi / 180 * 6378137.0,
+      math.log(math.tan(math.pi / 4 + p.latitude * math.pi / 360)) * 6378137.0,
+    );
+
 /// Axis-aligned bounding box in degrees.
 class GeoBounds {
   double south, west, north, east;

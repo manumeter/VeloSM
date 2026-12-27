@@ -1,133 +1,171 @@
+import 'dart:math' as math;
+
+import 'package:latlong2/latlong.dart';
 import 'package:uuid/uuid.dart';
 
 import '../models/tour.dart';
 import 'geo.dart';
+import 'route_track.dart';
 
 const _uuid = Uuid();
 
-/// A preferred place to end a day (e.g. a campsite), positioned on the route.
-class StopCandidate {
-  final double along;
-  final String name;
+/// Leaving the route at [entry] to visit a place and rejoining it at [exit]
+/// (distances from the tour start).
+class DetourPlan {
+  final double entry;
+  final double exit;
+  final Leg approach;
+  final Leg departure;
 
-  const StopCandidate(this.along, this.name);
+  const DetourPlan(this.entry, this.exit, this.approach, this.departure);
+
+  /// Extra riding compared to staying on the route.
+  double get extraDistance =>
+      math.max(0, approach.distance + departure.distance - (exit - entry));
+
+  double extraAscent(RouteTrack track) => math.max(
+      0, approach.climb.ascent + departure.climb.ascent - track.ascentBetween(entry, exit));
 }
 
-/// Operations that change how a tour is divided into days.
+/// Operations on the route of a tour that don't need the routing service.
 class StagePlanner {
-  /// Splits the leg containing [along] (distance from tour start) and inserts
-  /// a new waypoint there. Returns the new waypoint, or null if [along] lies
-  /// on an existing waypoint or in a leg that is not routed yet.
-  static Waypoint? splitAt(Tour tour, double along,
-      {bool overnight = true, bool auto = false, String? name}) {
+  /// Leg containing [along] (distance from tour start) and the leg's offset.
+  static (int, double)? locate(Tour tour, double along) {
     var offset = 0.0;
     for (var li = 0; li < tour.legs.length; li++) {
-      final leg = tour.legs[li];
-      final len = leg?.distance ??
+      final len = tour.legs[li]?.distance ??
           haversine(tour.waypoints[li].position, tour.waypoints[li + 1].position);
-      if (along > offset + len) {
-        offset += len;
-        continue;
-      }
-      final local = along - offset;
-      if (local < 50) {
-        return _markExisting(tour, li, overnight, name);
-      }
-      if (len - local < 50) {
-        return _markExisting(tour, li + 1, overnight, name);
-      }
-      if (leg == null) return null;
-      var d = 0.0;
-      for (var s = 0; s + 1 < leg.points.length; s++) {
-        final segLen = haversine(leg.points[s], leg.points[s + 1]);
-        if (d + segLen >= local) {
-          final t = segLen == 0 ? 0.0 : (local - d) / segLen;
-          final (a, b) = leg.splitAt(s, t);
-          final wp = Waypoint(
-            id: _uuid.v4(),
-            position: b.points.first,
-            overnight: overnight,
-            auto: auto,
-            name: name,
-          );
-          tour.waypoints.insert(li + 1, wp);
-          tour.legs[li] = a;
-          tour.legs.insert(li + 1, b);
-          tour.touch();
-          return wp;
-        }
-        d += segLen;
-      }
-      return null;
+      if (along <= offset + len || li == tour.legs.length - 1) return (li, offset);
+      offset += len;
     }
     return null;
   }
 
-  static Waypoint? _markExisting(Tour tour, int wi, bool overnight, String? name) {
-    final wp = tour.waypoints[wi];
-    if (wi == 0 || wi == tour.waypoints.length - 1) return wp;
-    wp.overnight = overnight;
-    if (name != null && wp.name == null) wp.name = name;
+  /// Splits the leg containing [along] and inserts a new waypoint there.
+  /// Returns the new waypoint, or null if the leg is not routed yet. Next to
+  /// an existing waypoint, that one is marked instead.
+  static Waypoint? splitAt(Tour tour, double along,
+      {bool overnight = true, String? name, String? poiId, String? category}) {
+    final at = locate(tour, along);
+    if (at == null) return null;
+    final (li, offset) = at;
+    final leg = tour.legs[li];
+    final len = leg?.distance ??
+        haversine(tour.waypoints[li].position, tour.waypoints[li + 1].position);
+    final local = along - offset;
+    if (local < 50 || len - local < 50) {
+      final wi = local < 50 ? li : li + 1;
+      final wp = tour.waypoints[wi];
+      if (wi == 0 || wi == tour.waypoints.length - 1) return wp;
+      wp.overnight = overnight;
+      wp.name = name ?? wp.name;
+      wp.poiId = poiId ?? wp.poiId;
+      wp.category = category ?? wp.category;
+      tour.touch();
+      return wp;
+    }
+    if (leg == null) return null;
+    final (a, b) = leg.splitAtDistance(local);
+    final wp = Waypoint(
+      id: _uuid.v4(),
+      position: b.points.first,
+      overnight: overnight,
+      onRoute: true,
+      name: name,
+      poiId: poiId,
+      category: category,
+    );
+    tour.waypoints.insert(li + 1, wp);
+    tour.legs[li] = a;
+    tour.legs.insert(li + 1, b);
     tour.touch();
     return wp;
   }
 
-  /// Removes waypoints previously created by [planDays], joining their legs.
-  static void removeAutoStops(Tour tour) {
-    for (var i = tour.waypoints.length - 2; i >= 1; i--) {
-      final wp = tour.waypoints[i];
-      if (!wp.auto) continue;
-      final a = tour.legs[i - 1], b = tour.legs[i];
-      tour.waypoints.removeAt(i);
-      tour.legs.removeAt(i);
-      tour.legs[i - 1] = (a != null && b != null) ? a.join(b) : null;
+  /// Leads the route via an overnight place next to it. [plan] must lie
+  /// within one leg.
+  static Waypoint? insertStay(Tour tour, DetourPlan plan, LatLng position,
+      {String? name, String? poiId, String? category}) {
+    final at = locate(tour, plan.entry);
+    if (at == null) return null;
+    final (li, offset) = at;
+    final leg = tour.legs[li];
+    if (leg == null || plan.exit > offset + leg.distance + 1) return null;
+    final (head, rest) = leg.splitAtDistance(plan.entry - offset);
+    final (bypass, tail) = rest.splitAtDistance(plan.exit - plan.entry);
+    final wp = Waypoint(
+      id: _uuid.v4(),
+      position: position,
+      overnight: true,
+      name: name,
+      poiId: poiId,
+      category: category,
+      detour: StayDetour(bypass, plan.approach.distance, plan.departure.distance),
+    );
+    tour.waypoints.insert(li + 1, wp);
+    tour.legs[li] = head.join(plan.approach);
+    tour.legs.insert(li + 1, plan.departure.join(tail));
+    tour.touch();
+    return wp;
+  }
+
+  /// Removes waypoint [i]. Routes that don't depend on it are kept; otherwise
+  /// the joined leg becomes null and has to be routed again.
+  static void removeWaypoint(Tour tour, int i) {
+    final wps = tour.waypoints, legs = tour.legs;
+    if (i == 0 || i == wps.length - 1) {
+      wps.removeAt(i);
+      if (legs.isNotEmpty) legs.removeAt(i == 0 ? 0 : legs.length - 1);
+    } else {
+      final wp = wps[i];
+      final a = legs[i - 1], b = legs[i];
+      Leg? joined;
+      if (a != null && b != null) {
+        final imported = a.source != LegSource.routed && b.source != LegSource.routed;
+        joined = _restore(a, b, wp.detour) ?? (wp.onRoute || imported ? a.join(b) : null);
+      }
+      wps.removeAt(i);
+      legs.removeAt(i);
+      legs[i - 1] = joined;
     }
     tour.touch();
   }
 
-  /// Divides the tour into days of roughly [dayLength] meters. Overnight stops
-  /// set by the user are kept; longer stretches between them are split into
-  /// equal days. If [candidates] are given (campsites, hotels, ...), each
-  /// split snaps to the candidate closest to the ideal position, as long as it
-  /// is within [tolerance] (fraction of the day length).
-  static int planDays(Tour tour, double dayLength,
-      {List<StopCandidate> candidates = const [], double tolerance = 0.2}) {
-    if (!tour.isComplete) {
-      throw StateError('Route all legs before planning days.');
+  static Leg? _restore(Leg a, Leg b, StayDetour? d) {
+    if (d == null || a.distance < d.approach - 1 || b.distance < d.departure - 1) return null;
+    final head = a.splitAtDistance(a.distance - d.approach).$1;
+    final tail = b.splitAtDistance(d.departure).$2;
+    if (haversine(head.points.last, d.bypass.points.first) > 30 ||
+        haversine(d.bypass.points.last, tail.points.first) > 30) {
+      return null; // The surrounding route has changed since.
     }
-    removeAutoStops(tour);
-    final sorted = [...candidates]..sort((a, b) => a.along.compareTo(b.along));
-    final splits = <StopCandidate>[];
-    for (final stage in tour.stages) {
-      final n = (stage.distance / dayLength).round();
-      if (n <= 1) continue;
-      final step = stage.distance / n;
-      var prev = stage.startOffset;
-      for (var k = 1; k < n; k++) {
-        final ideal = stage.startOffset + step * k;
-        final window = dayLength * tolerance;
-        StopCandidate? best;
-        for (final c in sorted) {
-          if (c.along < ideal - window) continue;
-          if (c.along > ideal + window) break;
-          // Keep days at least half the target length.
-          if (c.along - prev < dayLength * 0.5) continue;
-          if (best == null || (c.along - ideal).abs() < (best.along - ideal).abs()) {
-            best = c;
-          }
-        }
-        final stop = best ?? StopCandidate(ideal, '');
-        splits.add(stop);
-        prev = stop.along;
-      }
-    }
-    // Insert from the end so earlier distances stay valid.
-    var count = 0;
-    for (final s in splits.reversed) {
-      final wp = splitAt(tour, s.along,
-          auto: true, name: s.name.isEmpty ? null : s.name);
-      if (wp != null) count++;
-    }
-    return count;
+    return head.join(d.bypass).join(tail);
+  }
+
+  /// Replaces the route between [leave] and [rejoin] by what was actually
+  /// ridden ([ridden], ending at the current position) plus the new route
+  /// [fresh]. Waypoints in between are dropped.
+  static void reroute(Tour tour,
+      {required double leave,
+      required double rejoin,
+      required List<LatLng> ridden,
+      required Leg fresh}) {
+    final (li, offI) = locate(tour, leave)!;
+    final (lj, offJ) = locate(tour, rejoin)!;
+    Leg leg(int i) =>
+        tour.legs[i] ??
+        Leg.straight(tour.waypoints[i].position, tour.waypoints[i + 1].position);
+    final legI = leg(li), legJ = leg(lj);
+    final head = legI.splitAtDistance(leave - offI).$1;
+    final tail = legJ.splitAtDistance(rejoin - offJ).$2;
+    final path = [head.points.last, ...ridden, fresh.points.first];
+    final keep = simplifyIndices(path, 5);
+    final past = head.join(
+        Leg(points: [for (final i in keep) path[i]], source: LegSource.track));
+    tour.waypoints.replaceRange(li + 1, lj + 1, [
+      Waypoint(id: _uuid.v4(), position: fresh.points.first, onRoute: true),
+    ]);
+    tour.legs.replaceRange(li, lj + 1, [past, fresh.join(tail)]);
+    tour.touch();
   }
 }

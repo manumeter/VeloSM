@@ -76,12 +76,6 @@ class Settings extends ChangeNotifier {
   bool get stickToCycleRoutes => _prefs.getBool('stickToCycleRoutes') ?? true;
   set stickToCycleRoutes(bool v) => _setBool('stickToCycleRoutes', v);
 
-  double get dayLengthKm => _prefs.getDouble('dayLengthKm') ?? 80;
-  set dayLengthKm(double v) {
-    _prefs.setDouble('dayLengthKm', v);
-    notifyListeners();
-  }
-
   /// Multiplier on each category's default search radius.
   double get poiRadiusFactor => _prefs.getDouble('poiRadiusFactor') ?? 1;
   set poiRadiusFactor(double v) {
@@ -91,12 +85,26 @@ class Settings extends ChangeNotifier {
 
   Set<String> get poiCategories =>
       (_prefs.getStringList('poiCategories') ??
-              ['water', 'toilets', 'supermarket', 'bakery', 'camping', 'accommodation', 'bike'])
+              ['water', 'toilets', 'supermarket', 'bakery', 'camping', 'hostel', 'accommodation', 'bike'])
           .toSet();
   set poiCategories(Set<String> v) {
     _prefs.setStringList('poiCategories', v.toList());
     notifyListeners();
   }
+
+  /// The one kind of place currently looked for, or null.
+  String? get lookFor => _prefs.getString('lookFor');
+  set lookFor(String? v) {
+    v == null ? _prefs.remove('lookFor') : _prefs.setString('lookFor', v);
+    notifyListeners();
+  }
+
+  String get sleepKind => _s('sleepKind', 'camping');
+  set sleepKind(String v) => _set('sleepKind', v);
+
+  /// Turns the map while navigating so that the riding direction is up.
+  bool get headingUp => _prefs.getBool('headingUp') ?? true;
+  set headingUp(bool v) => _setBool('headingUp', v);
 
   bool get keepScreenOn => _prefs.getBool('keepScreenOn') ?? true;
   set keepScreenOn(bool v) => _setBool('keepScreenOn', v);

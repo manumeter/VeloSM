@@ -1,22 +1,24 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 
 import '../core/geo.dart';
+import '../core/route_sections.dart';
 import '../core/route_track.dart';
 import '../models/poi.dart';
 import '../models/tour.dart';
 import 'app_state.dart';
 import 'poi_manager.dart';
+import 'tour_editor.dart';
 
 /// Live state while riding a tour: GPS position matched to the route,
 /// progress, next turn and the POIs coming up.
 class NavigationController extends ChangeNotifier {
   final AppState app;
-  final Tour tour;
-  final RouteTrack track;
+  final TourEditor editor;
   final PoiManager pois;
 
   StreamSubscription<Position>? _sub;
@@ -28,6 +30,12 @@ class NavigationController extends ChangeNotifier {
   String? error;
   bool simulating = false;
 
+  /// Progress on the route; stays put while the rider is somewhere else.
+  double? _progress;
+
+  /// Positions since the route was left.
+  final List<LatLng> _ridden = [];
+
   /// Distance beyond which the rider counts as off route.
   static const double offRouteDistance = 75;
 
@@ -35,26 +43,33 @@ class NavigationController extends ChangeNotifier {
   double lookAhead = 100000;
 
   List<PoiOnRoute> upcoming = const [];
-  double _upcomingAlong = double.negativeInfinity;
+  Object? _upcomingKey;
   DateTime _lastAutoFetch = DateTime.fromMillisecondsSinceEpoch(0);
 
-  NavigationController({
-    required this.app,
-    required this.tour,
-    required this.track,
-    required this.pois,
-  }) {
+  NavigationController({required this.app, required this.editor, required this.pois}) {
     pois.addListener(_poisChanged);
     app.settings.addListener(_poisChanged);
+    editor.addListener(_tourChanged);
   }
 
-  Set<String> get categories => app.settings.poiCategories;
+  Tour get tour => editor.tour;
 
-  double get along => match?.along ?? 0;
+  RouteTrack get track => editor.track;
+
+  double get along => _progress ?? match?.along ?? 0;
 
   bool get onRoute => match != null && match!.offset <= offRouteDistance;
 
+  bool get offRoute => position != null && !onRoute;
+
   double get remaining => track.length - along;
+
+  /// The signposted section being ridden and the ones after it.
+  List<RouteSection> get sectionsAhead {
+    final all = editor.sections;
+    final i = sectionIndexAt(all, along);
+    return i < 0 ? const [] : all.sublist(i);
+  }
 
   Stage? get currentStage {
     final stages = tour.stages;
@@ -141,10 +156,20 @@ class NavigationController extends ChangeNotifier {
     final prev = position;
     position = p;
     this.speed = speed;
-    this.heading = heading ??
-        (prev != null && haversine(prev, p) > 3 ? bearing(prev, p) : this.heading);
+    // The GPS course is random while standing still.
+    if (heading != null && (speed ?? 0) > 0.8) {
+      this.heading = heading;
+    } else if (prev != null && haversine(prev, p) > 4) {
+      this.heading = bearing(prev, p);
+    }
     match = track.match(p, previous: match);
-    if ((along - _upcomingAlong).abs() > 25) _refreshUpcoming();
+    if (onRoute) {
+      _progress = match!.along;
+      _ridden.clear();
+    } else if (_ridden.isEmpty || haversine(_ridden.last, p) > 15) {
+      _ridden.add(p);
+    }
+    _refreshUpcoming();
     _maybeAutoFetch();
     notifyListeners();
   }
@@ -154,28 +179,114 @@ class NavigationController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void _refreshUpcoming() {
-    _upcomingAlong = along;
-    final cats = categories;
-    final from = along - 30;
-    final to = along + lookAhead;
-    final list = <PoiOnRoute>[];
-    for (final e in pois.placed(track)) {
-      if (e.along < from) continue;
-      if (e.along > to) break;
-      if (cats.contains(e.poi.category)) list.add(e);
+  int _revision = -1;
+
+  void _tourChanged() {
+    if (_revision != tour.revision) {
+      _revision = tour.revision;
+      final p = position;
+      if (p != null) _rematch(p, along);
     }
-    upcoming = list;
+    _refreshUpcoming();
+    notifyListeners();
   }
+
+  /// Finds the position again after the route has changed.
+  void _rematch(LatLng p, double expected) {
+    final passes = track.passesNear(p, offRouteDistance);
+    if (passes.isEmpty) {
+      match = track.match(p);
+      return;
+    }
+    match = passes.reduce(
+        (a, b) => (a.along - expected).abs() <= (b.along - expected).abs() ? a : b);
+    _progress = match!.along;
+    _ridden.clear();
+  }
+
+  void _refreshUpcoming() {
+    final cat = app.settings.lookFor;
+    final all = pois.placed(track);
+    final key = (cat, all, (along / 25).round());
+    if (key == _upcomingKey) return;
+    _upcomingKey = key;
+    upcoming = [
+      if (cat != null)
+        for (final e in all)
+          if (e.poi.category == cat && e.along >= along - 30 && e.along <= along + lookAhead) e,
+    ];
+  }
+
+  /// Kinds of places kept downloaded for the road ahead.
+  Set<String> get _wanted =>
+      {...app.settings.poiCategories, if (app.settings.lookFor != null) app.settings.lookFor!};
 
   /// Keeps the next ~60 km of POIs downloaded while online.
   void _maybeAutoFetch() {
     if (pois.downloading || !pois.loaded) return;
     if (DateTime.now().difference(_lastAutoFetch) < const Duration(minutes: 3)) return;
     final to = along + 60000;
-    if (pois.covered(track, categories, from: along, to: to)) return;
+    if (pois.covered(track, _wanted, from: along, to: to)) return;
     _lastAutoFetch = DateTime.now();
-    unawaited(pois.download(track, categories, from: along, to: to));
+    unawaited(pois.download(track, _wanted, from: along, to: to));
+  }
+
+  /// Loads the places currently looked for on the road ahead.
+  Future<void> fetchLookFor() async {
+    final cat = app.settings.lookFor;
+    if (cat == null) return;
+    await pois.download(track, {cat}, from: along, to: along + lookAhead);
+  }
+
+  /// Distance where a new route would meet the tour again: a bit ahead of
+  /// the closest point, but never past the next overnight stop.
+  double get rejoinAt {
+    final off = match?.offset ?? 1000;
+    final base = math.max(along, match?.along ?? 0);
+    return math.min(base + (off * 2).clamp(500, 5000), _stopAfter(along));
+  }
+
+  double _stopAfter(double d) {
+    for (final s in tour.stages) {
+      if (s.startOffset + s.distance > d + 1) return s.startOffset + s.distance;
+    }
+    return track.length;
+  }
+
+  /// End of the current leg: the next waypoint of the tour.
+  double get nextWaypointAt {
+    var d = 0.0;
+    for (var i = 0; i < tour.legs.length; i++) {
+      d += tour.legs[i]?.distance ??
+          haversine(tour.waypoints[i].position, tour.waypoints[i + 1].position);
+      if (d > along + 50) return d;
+    }
+    return track.length;
+  }
+
+  /// Calculates a new route from here to the tour at [rejoin] and makes it
+  /// (with the way ridden since leaving the route) part of the tour.
+  Future<void> reroute(double rejoin) async {
+    final here = position;
+    if (here == null) return;
+    final leave = _progress ?? along;
+    final revision = tour.revision;
+    final fresh = await editor.router.route(here, track.pointAt(rejoin),
+        profile: tour.profile, stickToCycleRoutes: tour.stickToCycleRoutes);
+    if (tour.revision != revision) return;
+    final ridden = [..._ridden, here];
+    var length = 0.0;
+    var last = track.pointAt(leave);
+    for (final p in ridden) {
+      length += haversine(last, p);
+      last = p;
+    }
+    _revision = tour.revision + 1;
+    editor.applyReroute(
+        leave: leave, rejoin: math.max(rejoin, leave), ridden: ridden, fresh: fresh);
+    _rematch(position!, leave + length);
+    _refreshUpcoming();
+    notifyListeners();
   }
 
   /// Rides along the route at [kmh] (for trying the app without GPS).
@@ -205,6 +316,7 @@ class NavigationController extends ChangeNotifier {
   void dispose() {
     _sub?.cancel();
     _simTimer?.cancel();
+    editor.removeListener(_tourChanged);
     pois.removeListener(_poisChanged);
     app.settings.removeListener(_poisChanged);
     super.dispose();

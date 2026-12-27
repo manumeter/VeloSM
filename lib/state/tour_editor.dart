@@ -5,15 +5,19 @@ import 'package:latlong2/latlong.dart';
 import 'package:uuid/uuid.dart';
 
 import '../core/geo.dart';
+import '../core/route_sections.dart';
 import '../core/route_track.dart';
 import '../core/stage_planner.dart';
+import '../models/poi.dart';
 import '../models/tour.dart';
+import '../services/detour_service.dart';
+import '../services/long_router.dart';
 import 'app_state.dart';
 
 const _uuid = Uuid();
 
 /// Editing session for one tour: waypoint changes, background routing of
-/// changed legs, day planning and autosave.
+/// changed legs, overnight stops, signposted routes and autosave.
 class TourEditor extends ChangeNotifier {
   final AppState app;
   final Tour tour;
@@ -26,8 +30,16 @@ class TourEditor extends ChangeNotifier {
   RouteTrack? _track;
   int _trackRevision = -1;
 
-  /// Longer legs tend to time out on the public routing server.
-  static const double maxLegLength = 500000;
+  late final LongRouter router = app.newRouter();
+  late final DetourService detours = DetourService(router);
+
+  /// Progress of the leg being routed (0..1), if it is routed in pieces.
+  double? legProgress;
+
+  bool lookingUpSigns = false;
+  String? signError;
+  List<RouteSection>? _sections;
+  Object? _sectionsKey;
 
   TourEditor(this.app, this.tour);
 
@@ -42,6 +54,21 @@ class TourEditor extends ChangeNotifier {
     }
     return _track!;
   }
+
+  /// Which signposted routes the tour follows.
+  List<RouteSection> get sections {
+    final key = (tour.revision, tour.legs.where((l) => l?.signs == null).length);
+    if (_sections == null || _sectionsKey != key) {
+      _sections = buildSections(tour);
+      _sectionsKey = key;
+    }
+    return _sections!;
+  }
+
+  bool get signsMissing => tour.legs.any(_needsSigns);
+
+  static bool _needsSigns(Leg? l) =>
+      l != null && l.signs == null && l.source != LegSource.straight;
 
   String legKey(int i) => '${tour.waypoints[i].id}>${tour.waypoints[i + 1].id}';
 
@@ -87,6 +114,22 @@ class TourEditor extends ChangeNotifier {
     return leg.clamp(0, tour.legs.length - 1);
   }
 
+  /// The leg where visiting [p] adds the least distance.
+  int? bestLeg(LatLng p) {
+    final near = nearestLeg(p);
+    if (near != null || tour.legs.isEmpty) return near;
+    final w = tour.waypoints;
+    double extra(int i) =>
+        haversine(w[i].position, p) +
+        haversine(p, w[i + 1].position) -
+        haversine(w[i].position, w[i + 1].position);
+    var best = 0;
+    for (var i = 1; i < tour.legs.length; i++) {
+      if (extra(i) < extra(best)) best = i;
+    }
+    return best;
+  }
+
   /// Inserts a via point into leg [legIndex]; both halves get re-routed.
   void insertWaypoint(int legIndex, LatLng p, {String? name}) {
     tour.waypoints.insert(legIndex + 1, Waypoint(id: _uuid.v4(), position: p, name: name));
@@ -96,37 +139,30 @@ class TourEditor extends ChangeNotifier {
   }
 
   void moveWaypoint(int i, LatLng p) {
-    tour.waypoints[i].position = p;
+    tour.waypoints[i]
+      ..position = p
+      ..onRoute = false
+      ..detour = null
+      ..poiId = null
+      ..category = null;
     if (i > 0) tour.legs[i - 1] = null;
     if (i < tour.legs.length) tour.legs[i] = null;
     _changed();
   }
 
   void removeWaypoint(int i) {
-    final wps = tour.waypoints;
-    if (i == 0) {
-      wps.removeAt(0);
-      if (tour.legs.isNotEmpty) tour.legs.removeAt(0);
-    } else if (i == wps.length - 1) {
-      wps.removeLast();
-      if (tour.legs.isNotEmpty) tour.legs.removeLast();
-    } else {
-      final a = tour.legs[i - 1], b = tour.legs[i];
-      wps.removeAt(i);
-      tour.legs.removeAt(i);
-      // Imported tracks stay intact when a split point is removed.
-      final keep = a != null && b != null && a.source != LegSource.routed &&
-          b.source != LegSource.routed;
-      tour.legs[i - 1] = keep ? a.join(b) : null;
-    }
+    StagePlanner.removeWaypoint(tour, i);
     _changed();
   }
 
   void toggleOvernight(int i) {
     if (i <= 0 || i >= tour.waypoints.length - 1) return;
     final w = tour.waypoints[i];
+    if (w.overnight && (w.onRoute || w.detour != null)) {
+      removeWaypoint(i);
+      return;
+    }
     w.overnight = !w.overnight;
-    w.auto = false;
     _changed(reroute: false, geometry: false);
   }
 
@@ -163,11 +199,7 @@ class TourEditor extends ChangeNotifier {
       for (final l in tour.legs.reversed)
         l == null || l.source == LegSource.routed
             ? null // One-way streets: the reverse direction must be re-routed.
-            : Leg(
-                points: l.points.reversed.toList(),
-                elevations: l.elevations.reversed.toList(),
-                source: l.source,
-              ),
+            : l.reversed(),
     ];
     // Overnight flags belong to positions; keep them on the same places.
     tour.waypoints
@@ -176,6 +208,9 @@ class TourEditor extends ChangeNotifier {
     tour.legs
       ..clear()
       ..addAll(legs);
+    for (final w in wps) {
+      w.detour = null;
+    }
     if (wps.isNotEmpty) {
       wps.first.overnight = false;
       wps.last.overnight = false;
@@ -202,15 +237,77 @@ class TourEditor extends ChangeNotifier {
     _changed(reroute: false);
   }
 
-  int planDays(double dayLength, {List<StopCandidate> candidates = const []}) {
-    final n = StagePlanner.planDays(tour, dayLength, candidates: candidates);
+  /// Makes a place an overnight stop and leads the route there. Without a
+  /// connection the day ends on the route next to it; returns false then.
+  Future<bool> sleepAt(PoiOnRoute p) async {
+    final poi = p.poi;
+    var exact = true;
+    Waypoint? done;
+    if (p.offset > 40) {
+      final revision = tour.revision;
+      final at = StagePlanner.locate(tour, p.along);
+      final leg = at == null ? null : tour.legs[at.$1];
+      if (leg != null) {
+        try {
+          final plan = await detours.plan(track, poi.position, p.along, p.offset,
+              profile: tour.profile,
+              stick: tour.stickToCycleRoutes,
+              min: at!.$2,
+              max: at.$2 + leg.distance);
+          if (tour.revision == revision) {
+            done = StagePlanner.insertStay(tour, plan, poi.position,
+                name: poi.name, poiId: poi.id, category: poi.category);
+          }
+        } catch (_) {
+          exact = false;
+        }
+      }
+    }
+    done ??= StagePlanner.splitAt(tour, p.along,
+        name: poi.name, poiId: poi.id, category: poi.category);
     _changed(reroute: false);
-    return n;
+    unawaited(lookUpSigns());
+    return exact && done != null;
   }
 
-  void clearAutoDays() {
-    StagePlanner.removeAutoStops(tour);
+  /// See [StagePlanner.reroute].
+  void applyReroute(
+      {required double leave,
+      required double rejoin,
+      required List<LatLng> ridden,
+      required Leg fresh}) {
+    StagePlanner.reroute(tour, leave: leave, rejoin: rejoin, ridden: ridden, fresh: fresh);
     _changed(reroute: false);
+    unawaited(save());
+    unawaited(lookUpSigns());
+  }
+
+  /// Finds the signposted routes of all legs that don't have them yet.
+  Future<void> lookUpSigns() async {
+    if (lookingUpSigns || !signsMissing || _disposed) return;
+    lookingUpSigns = true;
+    signError = null;
+    notifyListeners();
+    try {
+      while (!_disposed) {
+        final leg = tour.legs.where(_needsSigns).firstOrNull;
+        if (leg == null) break;
+        final runs = await app.signs.lookUp(leg,
+            isCancelled: () => _disposed || !tour.legs.contains(leg));
+        final i = tour.legs.indexOf(leg);
+        if (i < 0 || _disposed) continue;
+        tour.legs[i] = leg.withSigns(runs);
+        for (final id in {for (final r in runs) r.sign.symbol}.whereType<String>()) {
+          unawaited(app.symbols.load(id));
+        }
+        _changed(reroute: false, geometry: false);
+      }
+    } catch (e) {
+      signError = e.toString();
+    } finally {
+      lookingUpSigns = false;
+      if (!_disposed) notifyListeners();
+    }
   }
 
   /// Routes every missing leg, one at a time. Results are matched back by
@@ -232,21 +329,31 @@ class TourEditor extends ChangeNotifier {
         final key = legKey(i);
         final from = tour.waypoints[i].position;
         final to = tour.waypoints[i + 1].position;
-        if (haversine(from, to) > maxLegLength) {
-          legErrors[key] = 'This leg is ${formatDistance(haversine(from, to))} as the crow flies. '
-              'Add waypoints in between (legs up to ~${formatDistance(maxLegLength)} route reliably).';
-          notifyListeners();
-          continue;
-        }
         try {
-          final leg = await app.brouter.route(from, to,
-              profile: tour.profile, stickToCycleRoutes: tour.stickToCycleRoutes);
+          final profile = tour.profile;
+          final stick = tour.stickToCycleRoutes;
+          legProgress = null;
+          final leg = await router.route(from, to,
+              profile: profile,
+              stickToCycleRoutes: stick,
+              onProgress: (p) {
+                legProgress = p;
+                if (!_disposed) notifyListeners();
+              },
+              isCancelled: () =>
+                  _disposed ||
+                  _findLeg(key, from, to) == null ||
+                  tour.profile != profile ||
+                  tour.stickToCycleRoutes != stick);
+          if (tour.profile != profile || tour.stickToCycleRoutes != stick) continue;
           final j = _findLeg(key, from, to);
           if (j != null && tour.legs[j] == null) {
             tour.legs[j] = leg;
             tour.touch();
             _scheduleSave();
           }
+        } on RoutingCancelled {
+          continue;
         } catch (e) {
           if (_findLeg(key, from, to) != null) legErrors[key] = e.toString();
         }
@@ -254,7 +361,9 @@ class TourEditor extends ChangeNotifier {
       }
     } finally {
       _routing = false;
+      legProgress = null;
       if (!_disposed) notifyListeners();
+      unawaited(lookUpSigns());
     }
   }
 

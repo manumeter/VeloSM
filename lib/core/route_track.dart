@@ -244,7 +244,7 @@ class RouteTrack {
       }
       if (local != null && local.offset < 60) return local;
     }
-    return nearest(p, radius: radius);
+    return nearest(p, radius: radius) ?? nearest(p, radius: 20 * radius);
   }
 
   /// Positions [pois] along the route. Each POI yields one entry per pass of
@@ -275,11 +275,31 @@ class RouteTrack {
     return lo < hints.length ? hints[lo] : null;
   }
 
-  /// Remaining ascent between two distances.
+  /// Climbed meters from the start up to each point, ignoring noise below
+  /// 5 m (see [elevationGain]).
+  late final List<double> _climbed = () {
+    final out = List<double>.filled(elevations.length, 0);
+    var sum = 0.0, ref = double.nan;
+    for (var i = 0; i < elevations.length; i++) {
+      final e = elevations[i];
+      if (!e.isNaN) {
+        if (ref.isNaN) ref = e;
+        if (e - ref > 5) {
+          sum += e - ref;
+          ref = e;
+        } else if (ref - e > 5) {
+          ref = e;
+        }
+      }
+      out[i] = sum;
+    }
+    return out;
+  }();
+
+  /// Meters to climb between two distances.
   double ascentBetween(double from, double to) {
-    final i0 = _indexAt(from), i1 = _indexAt(to);
-    if (i1 <= i0) return 0;
-    return elevationGain(elevations.sublist(i0, i1 + 1)).ascent;
+    if (to <= from || isEmpty) return 0;
+    return _climbed[_indexAt(to)] - _climbed[_indexAt(from)];
   }
 
   /// Splits the route into consecutive windows of [chunkLength] meters and

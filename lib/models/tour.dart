@@ -4,6 +4,7 @@ import 'package:latlong2/latlong.dart';
 
 import '../core/geo.dart';
 import '../core/polyline_codec.dart';
+import 'route_sign.dart';
 
 /// A point the tour passes through. Waypoints flagged [overnight] end a day.
 class Waypoint {
@@ -12,15 +13,25 @@ class Waypoint {
   String? name;
   bool overnight;
 
-  /// Created by the day planner (removed again when re-planning).
-  bool auto;
+  /// Inserted into an existing route: removing it does not need re-routing.
+  bool onRoute;
+
+  /// OSM place (campsite, hostel, ...) and its category, if any.
+  String? poiId;
+  String? category;
+
+  /// The route section replaced by riding to an overnight place.
+  StayDetour? detour;
 
   Waypoint({
     required this.id,
     required this.position,
     this.name,
     this.overnight = false,
-    this.auto = false,
+    this.onRoute = false,
+    this.poiId,
+    this.category,
+    this.detour,
   });
 
   Map<String, dynamic> toJson() => {
@@ -29,7 +40,10 @@ class Waypoint {
         'lon': position.longitude,
         if (name != null) 'name': name,
         if (overnight) 'overnight': true,
-        if (auto) 'auto': true,
+        if (onRoute) 'onRoute': true,
+        if (poiId != null) 'poi': poiId,
+        if (category != null) 'cat': category,
+        if (detour != null) 'detour': detour!.toJson(),
       };
 
   factory Waypoint.fromJson(Map<String, dynamic> j) => Waypoint(
@@ -37,7 +51,33 @@ class Waypoint {
         position: LatLng((j['lat'] as num).toDouble(), (j['lon'] as num).toDouble()),
         name: j['name'] as String?,
         overnight: j['overnight'] as bool? ?? false,
-        auto: j['auto'] as bool? ?? false,
+        // 'auto' marks day splits in files written by version 1.0.
+        onRoute: j['onRoute'] as bool? ?? j['auto'] as bool? ?? false,
+        poiId: j['poi'] as String?,
+        category: j['cat'] as String?,
+        detour: j['detour'] == null
+            ? null
+            : StayDetour.fromJson(j['detour'] as Map<String, dynamic>),
+      );
+}
+
+/// Restores the direct route when an overnight place is removed again.
+class StayDetour {
+  final Leg bypass;
+
+  /// Length of the way from the route to the place, and back to the route.
+  final double approach;
+  final double departure;
+
+  const StayDetour(this.bypass, this.approach, this.departure);
+
+  Map<String, dynamic> toJson() =>
+      {'bypass': bypass.toJson(), 'approach': approach, 'departure': departure};
+
+  factory StayDetour.fromJson(Map<String, dynamic> j) => StayDetour(
+        Leg.fromJson(j['bypass'] as Map<String, dynamic>),
+        (j['approach'] as num).toDouble(),
+        (j['departure'] as num).toDouble(),
       );
 }
 
@@ -76,6 +116,13 @@ class Leg {
   final LegSource source;
   final List<TurnHint> hints;
 
+  /// Signposted routes this leg follows; null when not looked up yet.
+  final List<SignRun>? signs;
+
+  /// Connecting pieces up to this length don't invalidate elevation and
+  /// signs of the leg they are joined to.
+  static const double shortPiece = 20000;
+
   late final double distance = _length(points);
   late final ({double ascent, double descent}) climb = elevationGain(elevations);
 
@@ -84,12 +131,37 @@ class Leg {
     this.elevations = const [],
     this.source = LegSource.routed,
     this.hints = const [],
+    this.signs,
   }) : assert(elevations.isEmpty || elevations.length == points.length);
 
   factory Leg.straight(LatLng a, LatLng b) =>
       Leg(points: [a, b], source: LegSource.straight);
 
   bool get hasElevation => elevations.isNotEmpty;
+
+  Leg withSigns(List<SignRun> signs) => Leg(
+      points: points, elevations: elevations, source: source, hints: hints, signs: signs);
+
+  Leg reversed() => Leg(
+        points: points.reversed.toList(),
+        elevations: elevations.reversed.toList(),
+        source: source,
+        signs: signs == null
+            ? null
+            : [for (final s in signs!) SignRun(distance - s.to, distance - s.from, s.sign)],
+      );
+
+  /// Splits the leg [d] meters after its start.
+  (Leg, Leg) splitAtDistance(double d) {
+    if (d <= 0) return splitAt(0, 0);
+    var done = 0.0;
+    for (var s = 0; s + 1 < points.length; s++) {
+      final len = haversine(points[s], points[s + 1]);
+      if (done + len >= d) return splitAt(s, len == 0 ? 0 : (d - done) / len);
+      done += len;
+    }
+    return splitAt(points.length - 2, 1);
+  }
 
   /// Splits the leg at segment [seg] (between points seg and seg+1) at
   /// fraction [t]. Returns the two halves sharing the split point.
@@ -109,9 +181,21 @@ class Leg {
       for (final h in hints)
         if (h.index > seg) TurnHint(h.index - seg, h.command, h.exit),
     ];
+    final at = _length(first);
+    List<SignRun>? s1, s2;
+    if (signs != null) {
+      s1 = [
+        for (final s in signs!)
+          if (s.from < at) SignRun(s.from, math.min(s.to, at), s.sign),
+      ];
+      s2 = [
+        for (final s in signs!)
+          if (s.to > at) SignRun(math.max(0, s.from - at), s.to - at, s.sign),
+      ];
+    }
     return (
-      Leg(points: first, elevations: e1, source: source, hints: h1),
-      Leg(points: second, elevations: e2, source: source, hints: h2),
+      Leg(points: first, elevations: e1, source: source, hints: h1, signs: s1),
+      Leg(points: second, elevations: e2, source: source, hints: h2, signs: s2),
     );
   }
 
@@ -119,9 +203,20 @@ class Leg {
   Leg join(Leg other) {
     final offset = points.length - 1;
     final pts = [...points, ...other.points.skip(1)];
-    final ele = hasElevation && other.hasElevation
-        ? [...elevations, ...other.elevations.skip(1)]
-        : const <double>[];
+    var ele = const <double>[];
+    if (hasElevation && other.hasElevation) {
+      ele = [...elevations, ...other.elevations.skip(1)];
+    } else if (hasElevation && other.distance < shortPiece) {
+      ele = [...elevations, for (var i = 1; i < other.points.length; i++) elevations.last];
+    } else if (other.hasElevation && distance < shortPiece) {
+      ele = [for (final _ in points) other.elevations.first, ...other.elevations.skip(1)];
+    }
+    List<SignRun>? runs;
+    if ((signs != null || distance < shortPiece) &&
+        (other.signs != null || other.distance < shortPiece) &&
+        (signs != null || other.signs != null)) {
+      runs = [...?signs, for (final s in other.signs ?? const <SignRun>[]) s.shifted(distance)];
+    }
     return Leg(
       points: pts,
       elevations: ele,
@@ -130,6 +225,7 @@ class Leg {
         ...hints,
         for (final h in other.hints) TurnHint(h.index + offset, h.command, h.exit),
       ],
+      signs: runs,
     );
   }
 
@@ -138,6 +234,7 @@ class Leg {
         'pts': PolylineCodec.encodePoints(points),
         if (hasElevation) 'ele': PolylineCodec.encodeElevations(elevations),
         if (hints.isNotEmpty) 'hints': [for (final h in hints) h.toJson()],
+        if (signs != null) 'signs': [for (final s in signs!) s.toJson()],
       };
 
   factory Leg.fromJson(Map<String, dynamic> j) {
@@ -153,6 +250,9 @@ class Leg {
       hints: [
         for (final h in (j['hints'] as List? ?? const [])) TurnHint.fromJson(h as List),
       ],
+      signs: j['signs'] == null
+          ? null
+          : [for (final s in j['signs'] as List) SignRun.fromJson(s as Map<String, dynamic>)],
     );
   }
 }

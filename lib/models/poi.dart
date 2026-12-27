@@ -65,6 +65,11 @@ class PoiCategory {
     required this.filters,
   });
 
+  /// Categories offered as overnight stops.
+  static const sleepIds = ['camping', 'hostel', 'accommodation', 'shelter'];
+
+  bool get isSleep => sleepIds.contains(id);
+
   bool matches(Map<String, String> tags) => filters.any((f) => f.matches(tags));
 
   static PoiCategory? byId(String id) {
@@ -149,14 +154,22 @@ class PoiCategory {
       filters: [TagFilter('tourism', ['camp_site'])],
     ),
     PoiCategory(
+      id: 'hostel',
+      label: 'Hostels',
+      icon: Icons.bed,
+      color: Color(0xFF00838F),
+      radius: 5000,
+      filters: [TagFilter('tourism', ['hostel', 'alpine_hut'])],
+    ),
+    PoiCategory(
       id: 'accommodation',
-      label: 'Accommodation',
+      label: 'Hotels & guest houses',
       icon: Icons.hotel,
       color: Color(0xFF8E24AA),
       radius: 3000,
       filters: [
         TagFilter('tourism',
-            ['hotel', 'hostel', 'guest_house', 'motel', 'alpine_hut', 'chalet', 'apartment']),
+            ['hotel', 'guest_house', 'motel', 'chalet', 'apartment']),
       ],
     ),
     PoiCategory(
@@ -252,12 +265,15 @@ class Poi {
         'tags': tags,
       };
 
-  factory Poi.fromJson(Map<String, dynamic> j) => Poi(
-        id: j['id'] as String,
-        position: LatLng((j['lat'] as num).toDouble(), (j['lon'] as num).toDouble()),
-        category: j['cat'] as String,
-        tags: (j['tags'] as Map).cast<String, String>(),
-      );
+  factory Poi.fromJson(Map<String, dynamic> j) {
+    final tags = (j['tags'] as Map).cast<String, String>();
+    return Poi(
+      id: j['id'] as String,
+      position: LatLng((j['lat'] as num).toDouble(), (j['lon'] as num).toDouble()),
+      category: PoiCategory.classify(tags)?.id ?? j['cat'] as String,
+      tags: tags,
+    );
+  }
 }
 
 /// A POI positioned relative to a route.

@@ -43,7 +43,7 @@ class Http {
     try {
       return await f().timeout(timeout);
     } on TimeoutException {
-      throw ServiceException('${uri.host} did not answer in time.');
+      throw ServerBusyException('${uri.host} did not answer in time.');
     } on http.ClientException catch (e) {
       throw ServiceException('Network error (${uri.host}): ${e.message}');
     } catch (e) {
@@ -58,6 +58,11 @@ class Http {
     final text = body.length > 300 ? '${body.substring(0, 300)}…' : body;
     throw HttpStatusException(res.statusCode, '${uri.host}: HTTP ${res.statusCode} ${text.trim()}');
   }
+}
+
+/// A temporary failure (overload, timeout): worth another try.
+class ServerBusyException extends ServiceException {
+  const ServerBusyException(super.message);
 }
 
 class HttpStatusException extends ServiceException {

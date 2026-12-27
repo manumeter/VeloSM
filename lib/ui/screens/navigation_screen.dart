@@ -1,8 +1,8 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
+import 'package:flutter_map/flutter_map.dart';
 import 'package:provider/provider.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
@@ -14,46 +14,61 @@ import '../../services/brouter_service.dart';
 import '../../state/app_state.dart';
 import '../../state/navigation.dart';
 import '../../state/poi_manager.dart';
+import '../../state/tour_editor.dart';
+import '../route_style.dart';
 import '../ui_utils.dart';
 import '../widgets/base_map.dart';
+import '../widgets/detour_info.dart';
 import '../widgets/elevation_profile.dart';
+import '../widgets/follow_camera.dart';
+import '../widgets/place_finder.dart';
 import '../widgets/poi_widgets.dart';
+import '../widgets/sign_widgets.dart';
+import 'stay_planner_screen.dart';
+import 'tour_screen.dart' show pickCategories;
 
-/// Riding view: follows the GPS position along the tour and lists what is
-/// coming up (water, food, campsites, ...) with distance and detour.
+/// Riding view: the map follows the position along the tour; shows turns,
+/// the signposted route being followed and places ahead.
 class NavigationScreen extends StatefulWidget {
   final Tour tour;
 
-  const NavigationScreen({super.key, required this.tour});
+  /// Shared with the planner when opened from there.
+  final TourEditor? editor;
+  final PoiManager? pois;
+
+  const NavigationScreen({super.key, required this.tour, this.editor, this.pois});
 
   @override
   State<NavigationScreen> createState() => _NavigationScreenState();
 }
 
-class _NavigationScreenState extends State<NavigationScreen> {
-  late final NavigationController nav;
+class _NavigationScreenState extends State<NavigationScreen> with SingleTickerProviderStateMixin {
+  late final TourEditor editor;
   late final PoiManager pois;
-  late final RouteTrack track;
+  late final NavigationController nav;
+  late final FollowCamera camera;
   final map = MapController();
-  bool _follow = true;
-  bool _mapReady = false;
 
   // Simplified copy of the route for drawing.
-  late final List<LatLng> _drawPts;
-  late final List<double> _drawAlong;
+  RouteTrack? _drawn;
+  List<LatLng> _drawPts = const [];
+  List<double> _drawAlong = const [];
 
   @override
   void initState() {
     super.initState();
     final app = context.read<AppState>();
-    track = RouteTrack.fromTour(widget.tour);
-    final keep = simplifyIndices(track.points, 4);
-    _drawPts = [for (final i in keep) track.points[i]];
-    _drawAlong = [for (final i in keep) track.cumulative[i]];
-    pois = PoiManager(app, widget.tour);
-    nav = NavigationController(app: app, tour: widget.tour, track: track, pois: pois)
-      ..addListener(_onNav);
-    unawaited(pois.load());
+    editor = widget.editor ?? TourEditor(app, widget.tour);
+    pois = widget.pois ?? PoiManager(app, widget.tour);
+    camera = FollowCamera(
+      map: map,
+      vsync: this,
+      headingUp: app.settings.headingUp,
+      onChanged: _rebuild,
+    );
+    nav = NavigationController(app: app, editor: editor, pois: pois)..addListener(_onNav);
+    if (!pois.loaded) unawaited(pois.load());
+    unawaited(editor.lookUpSigns());
     if (app.settings.keepScreenOn) unawaited(WakelockPlus.enable());
     unawaited(_start());
   }
@@ -65,22 +80,35 @@ class _NavigationScreenState extends State<NavigationScreen> {
     }
   }
 
+  void _rebuild() {
+    if (mounted) setState(() {});
+  }
+
   void _onNav() {
     if (!mounted) return;
     setState(() {});
     final p = nav.position;
-    if (_follow && _mapReady && p != null) {
-      map.move(p, map.camera.zoom < 13 ? 15 : map.camera.zoom);
-    }
+    if (p != null) camera.update(p, nav.heading);
   }
 
   @override
   void dispose() {
     nav.removeListener(_onNav);
     nav.dispose();
-    pois.dispose();
+    camera.dispose();
+    if (widget.pois == null) pois.dispose();
+    if (widget.editor == null) editor.dispose();
     unawaited(WakelockPlus.disable());
     super.dispose();
+  }
+
+  void _syncDrawing() {
+    final track = nav.track;
+    if (identical(_drawn, track)) return;
+    _drawn = track;
+    final keep = simplifyIndices(track.points, 4);
+    _drawPts = [for (final i in keep) track.points[i]];
+    _drawAlong = [for (final i in keep) track.cumulative[i]];
   }
 
   int _drawIndex(double along) {
@@ -97,92 +125,148 @@ class _NavigationScreenState extends State<NavigationScreen> {
   }
 
   List<Widget> _layers() {
+    _syncDrawing();
     final m = nav.match;
-    final split = m == null ? 0 : _drawIndex(m.along);
-    final here = m == null ? null : track.pointAt(m.along);
-    final done = m == null ? <LatLng>[] : [..._drawPts.sublist(0, split + 1), here!];
-    final ahead = m == null ? _drawPts : [here!, ..._drawPts.sublist(split + 1)];
-    final scheme = Theme.of(context).colorScheme;
+    final p = nav.position;
+    final along = nav.along;
+    final split = _drawIndex(along);
+    final here = nav.track.pointAt(along);
+    final done = along <= 0 ? <LatLng>[] : [..._drawPts.sublist(0, split + 1), here];
+    final ahead = along <= 0 ? _drawPts : [here, ..._drawPts.sublist(split + 1)];
+    final nights = [
+      for (final w in editor.tour.waypoints)
+        if (w.overnight) w,
+    ];
     return [
       PolylineLayer(simplificationTolerance: 0.6, polylines: [
-        if (done.length > 1) Polyline(points: done, color: Colors.grey, strokeWidth: 5),
-        Polyline(
-          points: ahead,
-          color: scheme.primary,
-          strokeWidth: 6,
-          borderColor: Colors.white,
-          borderStrokeWidth: 1.5,
-        ),
+        if (done.length > 1)
+          Polyline(
+              points: done,
+              color: routeDoneColor,
+              strokeWidth: 5,
+              borderColor: Colors.white,
+              borderStrokeWidth: 1),
+        if (ahead.length > 1) ...routeLines(ahead, width: 7),
+        if (nav.offRoute && m != null)
+          Polyline(
+            points: [p!, nav.track.pointAt(m.along)],
+            color: Colors.black87,
+            strokeWidth: 3,
+            pattern: const StrokePattern.dotted(spacingFactor: 2),
+          ),
       ]),
       MarkerLayer(markers: [
-        for (final s in widget.tour.stages.take(widget.tour.stages.length - 1))
+        for (final w in nights)
           Marker(
-            point: s.end.position,
-            width: 26,
-            height: 26,
+            point: w.position,
+            width: 28,
+            height: 28,
+            rotate: true,
             child: const CircleAvatar(
               backgroundColor: Colors.indigo,
-              child: Icon(Icons.bedtime, size: 14, color: Colors.white),
+              child: Icon(Icons.bedtime, size: 16, color: Colors.white),
             ),
           ),
-        for (final p in nav.upcoming.take(150)) poiMarker(p.poi, size: 26, onTap: () => _showPoi(p)),
-        if (nav.position != null)
+        for (final p in nav.upcoming.take(150)) poiMarker(p.poi, onTap: () => _showPoi(p)),
+        if (p != null)
           Marker(
-            point: nav.position!,
-            width: 40,
-            height: 40,
+            point: p,
+            width: 48,
+            height: 48,
             child: Transform.rotate(
               angle: (nav.heading ?? 0) * 3.14159265 / 180,
-              child: Icon(nav.heading == null ? Icons.circle : Icons.navigation,
-                  color: Colors.deepOrange, size: nav.heading == null ? 20 : 36),
+              child: _Puck(directed: nav.heading != null),
             ),
           ),
       ]),
     ];
   }
 
-  Future<void> _showPoi(PoiOnRoute p) async {
-    final app = context.read<AppState>();
-    await showModalBottomSheet<void>(
-      context: context,
-      builder: (ctx) => PoiDetails(
-        poi: p.poi,
-        onRoute: p,
-        currentAlong: nav.along,
-        actions: [
-          OutlinedButton.icon(
-            icon: const Icon(Icons.center_focus_strong),
-            label: const Text('Show'),
-            onPressed: () {
-              Navigator.pop(ctx);
-              setState(() => _follow = false);
-              map.move(p.poi.position, 16);
-            },
-          ),
-          if (p.offset > 30)
+  Future<void> _showPoi(PoiOnRoute p) => showModalBottomSheet<void>(
+        context: context,
+        builder: (ctx) => PoiDetails(
+          poi: p.poi,
+          onRoute: p,
+          currentAlong: nav.along,
+          detour: p.offset > 40 ? DetourInfo(editor: editor, place: p) : null,
+          actions: [
             OutlinedButton.icon(
-              icon: const Icon(Icons.straighten),
-              label: const Text('Exact detour'),
-              onPressed: () async {
+              icon: const Icon(Icons.center_focus_strong),
+              label: const Text('Show'),
+              onPressed: () {
                 Navigator.pop(ctx);
-                try {
-                  final leg = await runWithProgress(context, 'Calculating detour…', () {
-                    return app.brouter.route(track.pointAt(p.along), p.poi.position,
-                        profile: widget.tour.profile);
-                  });
-                  if (mounted) {
-                    showInfo(context,
-                        '${p.poi.name}: ${formatDistance(leg.distance)} by bike from the route, '
-                        '≈ ${formatDistance(leg.distance * 2)} detour there and back.');
-                  }
-                } catch (e) {
-                  if (mounted) showError(context, e.toString());
-                }
+                camera.look(p.poi.position);
               },
             ),
-        ],
+            if (p.poi.cat.isSleep)
+              FilledButton.icon(
+                icon: const Icon(Icons.bedtime),
+                label: const Text('Sleep here'),
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  unawaited(sleepAtWithProgress(context, editor, p));
+                },
+              ),
+          ],
+        ),
+      );
+
+  Future<void> _reroute() async {
+    final next = nav.nextWaypointAt;
+    final rejoin = nav.rejoinAt;
+    final choice = await showModalBottomSheet<double>(
+      context: context,
+      builder: (ctx) => SafeArea(
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          ListTile(
+            leading: const Icon(Icons.merge),
+            title: const Text('Back to the planned route'),
+            subtitle: const Text('Joins it a bit further ahead'),
+            onTap: () => Navigator.pop(ctx, rejoin),
+          ),
+          if (next > rejoin)
+            ListTile(
+              leading: const Icon(Icons.alt_route),
+              title: const Text('New route to the next stop'),
+              subtitle: Text(_stopName(next)),
+              onTap: () => Navigator.pop(ctx, next),
+            ),
+        ]),
       ),
     );
+    if (choice == null || !mounted) return;
+    try {
+      await runWithProgress(context, 'Calculating the new route…', () => nav.reroute(choice));
+    } catch (e) {
+      if (mounted) showError(context, 'No new route: $e');
+    }
+  }
+
+  String _stopName(double at) {
+    var d = 0.0;
+    for (var i = 0; i < editor.tour.legs.length; i++) {
+      d += editor.tour.legs[i]?.distance ?? 0;
+      if ((d - at).abs() < 60) return editor.tour.waypoints[i + 1].name ?? 'Waypoint ${i + 2}';
+    }
+    return 'Next waypoint';
+  }
+
+  Future<void> _planNights() async {
+    await Navigator.push<void>(
+      context,
+      MaterialPageRoute(
+          builder: (_) => StayPlannerScreen(editor: editor, pois: pois, here: nav.along)),
+    );
+  }
+
+  Future<void> _download(double to) async {
+    final settings = context.read<AppState>().settings;
+    final cats = await pickCategories(context, settings.poiCategories,
+        title: 'Keep which places for offline use?');
+    if (cats == null) return;
+    settings.poiCategories = cats;
+    await pois.download(nav.track, cats, from: nav.along, to: to);
+    if (pois.error != null && mounted) showError(context, pois.error!);
   }
 
   Future<void> _menu(String v) async {
@@ -192,28 +276,22 @@ class _NavigationScreenState extends State<NavigationScreen> {
             initial: '60', keyboard: TextInputType.number);
         final speed = double.tryParse(kmh ?? '');
         if (speed != null && speed > 0) {
-          setState(() => _follow = true);
+          camera.follow();
           nav.simulate(kmh: speed);
         }
       case 'stopsim':
         nav.stopSimulation();
-      case 'dl60':
-        await pois.download(track, nav.categories, from: nav.along, to: nav.along + 60000);
       case 'dlday':
-        final s = nav.currentStage;
-        if (s != null) {
-          await pois.download(track, nav.categories,
-              from: nav.along, to: s.startOffset + s.distance);
-        }
+        await _download(nav.along + nav.stageRemaining);
       case 'dlall':
-        await pois.download(track, nav.categories, from: nav.along);
+        await _download(nav.track.length);
       case 'profile':
         await _showProfile();
     }
-    if (pois.error != null && mounted) showError(context, pois.error!);
   }
 
   Future<void> _showProfile() async {
+    final track = nav.track;
     final s = nav.currentStage;
     final from = s?.startOffset ?? 0;
     final to = s == null ? track.length : s.startOffset + s.distance;
@@ -234,16 +312,19 @@ class _NavigationScreenState extends State<NavigationScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final start = track.isEmpty ? const LatLng(48.5, 9.0) : track.points.first;
+    final track = nav.track;
+    final scheme = Theme.of(context).colorScheme;
+    // The rider sits in the middle of the area not covered by the sheet, a
+    // bit lower in heading-up mode to see more of the road ahead.
+    camera.offsetY = MediaQuery.sizeOf(context).height * (camera.headingUp ? 0.02 : -0.06);
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.tour.name),
+        title: Text(editor.tour.name),
         actions: [
           PopupMenuButton<String>(
             onSelected: _menu,
             itemBuilder: (_) => [
               const PopupMenuItem(value: 'profile', child: Text('Elevation profile')),
-              const PopupMenuItem(value: 'dl60', child: Text('Download places: next 60 km')),
               const PopupMenuItem(value: 'dlday', child: Text('Download places: rest of the day')),
               const PopupMenuItem(value: 'dlall', child: Text('Download places: rest of the tour')),
               nav.simulating
@@ -255,45 +336,108 @@ class _NavigationScreenState extends State<NavigationScreen> {
       ),
       body: Stack(children: [
         Listener(
-          onPointerDown: (_) {
-            if (_follow) setState(() => _follow = false);
-          },
+          onPointerDown: (_) => camera.pointerDown(),
+          onPointerUp: (_) => camera.pointerUp(),
+          onPointerCancel: (_) => camera.pointerUp(),
           child: BaseMap(
             controller: map,
-            initialCenter: start,
-            initialZoom: 14,
-            onMapReady: () => _mapReady = true,
-            layers: _layers(),
+            initialCenter: track.isEmpty ? const LatLng(48.5, 9.0) : track.points.first,
+            initialZoom: 15,
+            onMapReady: camera.ready,
+            onMapEvent: camera.onMapEvent,
+            layers: track.isEmpty ? const [] : _layers(),
           ),
         ),
-        Positioned(top: 8, left: 8, right: 8, child: _TopBanner(nav: nav)),
         Positioned(
-          right: 12,
-          top: 96,
-          child: FloatingActionButton.small(
-            heroTag: 'follow',
-            tooltip: 'Follow position',
-            backgroundColor: _follow ? Theme.of(context).colorScheme.primaryContainer : null,
-            onPressed: () {
-              setState(() => _follow = true);
-              if (nav.position != null) map.move(nav.position!, 15);
-            },
-            child: const Icon(Icons.my_location),
-          ),
+          top: 8,
+          left: 8,
+          right: 8,
+          child: Column(crossAxisAlignment: CrossAxisAlignment.end, children: [
+            _TopBanner(nav: nav, onReroute: _reroute),
+            if (!nav.offRoute) SignBanner(ahead: nav.sectionsAhead, along: nav.along),
+            const SizedBox(height: 8),
+            FloatingActionButton.small(
+              heroTag: 'heading',
+              tooltip: camera.headingUp ? 'Riding direction up' : 'North up',
+              backgroundColor: camera.headingUp ? scheme.primaryContainer : scheme.surface,
+              onPressed: () {
+                final up = !camera.headingUp;
+                context.read<AppState>().settings.headingUp = up;
+                camera.setHeadingUp(up);
+              },
+              child: Icon(camera.headingUp ? Icons.navigation : Icons.explore),
+            ),
+            const SizedBox(height: 8),
+            if (!camera.following)
+              FloatingActionButton.small(
+                heroTag: 'follow',
+                tooltip: 'Back to my position',
+                onPressed: camera.follow,
+                child: const Icon(Icons.my_location),
+              ),
+          ]),
         ),
         DraggableScrollableSheet(
-          initialChildSize: 0.34,
+          initialChildSize: 0.3,
           minChildSize: 0.14,
           maxChildSize: 0.85,
           builder: (ctx, scroll) => Material(
             elevation: 8,
             borderRadius: const BorderRadius.vertical(top: Radius.circular(16)),
-            child: _UpcomingList(nav: nav, pois: pois, scroll: scroll, onTap: _showPoi),
+            child: ListView(
+              controller: scroll,
+              padding: const EdgeInsets.only(bottom: 24),
+              children: [
+                const SheetHandle(),
+                _Stats(nav: nav),
+                if (!track.isEmpty)
+                  PlaceFinder(
+                    track: track,
+                    pois: pois,
+                    from: nav.along,
+                    to: (nav.along + nav.lookAhead).clamp(0, track.length),
+                    origin: nav.along,
+                    onTap: _showPoi,
+                    onSearch: () => unawaited(nav.fetchLookFor()),
+                  ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                  child: OutlinedButton.icon(
+                    icon: const Icon(Icons.bedtime),
+                    label: const Text('Plan the next nights'),
+                    onPressed: _planNights,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       ]),
     );
   }
+}
+
+/// The rider's position, pointing in the riding direction.
+class _Puck extends StatelessWidget {
+  final bool directed;
+
+  const _Puck({required this.directed});
+
+  @override
+  Widget build(BuildContext context) => Center(
+        child: Container(
+          width: directed ? 42 : 24,
+          height: directed ? 42 : 24,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            shape: BoxShape.circle,
+            border: Border.all(color: Colors.black87, width: 2),
+            boxShadow: const [BoxShadow(blurRadius: 4, color: Colors.black38)],
+          ),
+          child: Icon(directed ? Icons.navigation : Icons.circle,
+              color: Colors.black87, size: directed ? 30 : 14),
+        ),
+      );
 }
 
 IconData turnIcon(int command) => switch (command) {
@@ -315,8 +459,9 @@ IconData turnIcon(int command) => switch (command) {
 
 class _TopBanner extends StatelessWidget {
   final NavigationController nav;
+  final VoidCallback onReroute;
 
-  const _TopBanner({required this.nav});
+  const _TopBanner({required this.nav, required this.onReroute});
 
   @override
   Widget build(BuildContext context) {
@@ -329,15 +474,16 @@ class _TopBanner extends StatelessWidget {
         ),
       );
     }
-    if (!nav.onRoute) {
+    if (nav.offRoute) {
       return Card(
         color: scheme.errorContainer,
         child: ListTile(
           leading: const Icon(Icons.wrong_location),
           title: const Text('Off route'),
           subtitle: Text(nav.match == null
-              ? 'More than 3 km from the tour'
+              ? 'Far away from the tour'
               : '${formatDistance(nav.match!.offset)} from the tour'),
+          trailing: FilledButton(onPressed: onReroute, child: const Text('Reroute')),
         ),
       );
     }
@@ -350,12 +496,11 @@ class _TopBanner extends StatelessWidget {
         ),
       );
     }
-    final dist = hint.along - nav.along;
     return Card(
       color: scheme.primaryContainer,
       child: ListTile(
         leading: Icon(turnIcon(hint.command), size: 40),
-        title: Text(formatDistance(dist),
+        title: Text(formatDistance(hint.along - nav.along),
             style: Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold)),
         subtitle: Text(turnText(hint.command, hint.exit)),
       ),
@@ -363,132 +508,24 @@ class _TopBanner extends StatelessWidget {
   }
 }
 
-class _UpcomingList extends StatelessWidget {
+class _Stats extends StatelessWidget {
   final NavigationController nav;
-  final PoiManager pois;
-  final ScrollController scroll;
-  final ValueChanged<PoiOnRoute> onTap;
 
-  const _UpcomingList(
-      {required this.nav, required this.pois, required this.scroll, required this.onTap});
+  const _Stats({required this.nav});
 
   @override
   Widget build(BuildContext context) {
-    final settings = context.read<AppState>().settings;
     final stage = nav.currentStage;
-    final theme = Theme.of(context);
-    final counts = <String, int>{};
-    for (final p in pois.placed(nav.track)) {
-      if (p.along >= nav.along && p.along <= nav.along + nav.lookAhead) {
-        counts[p.poi.category] = (counts[p.poi.category] ?? 0) + 1;
-      }
-    }
-    // Next item of every selected category, for the at-a-glance row.
-    final nextOf = <String, PoiOnRoute>{};
-    for (final p in nav.upcoming) {
-      if (p.along >= nav.along) nextOf.putIfAbsent(p.poi.category, () => p);
-    }
-    return ListView(
-      controller: scroll,
-      padding: EdgeInsets.zero,
-      children: [
-        Center(
-          child: Container(
-            margin: const EdgeInsets.symmetric(vertical: 8),
-            width: 36,
-            height: 4,
-            decoration: BoxDecoration(color: Colors.grey, borderRadius: BorderRadius.circular(2)),
-          ),
-        ),
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-            _Stat(stage == null ? 'Day' : 'Day ${stage.number}',
-                stage == null ? '–' : formatDistance(nav.stageRemaining), 'to day end'),
-            _Stat('Climb', '${nav.stageAscentRemaining.round()} m', 'left today'),
-            _Stat('Tour', formatDistance(nav.remaining), 'to finish'),
-            if (nav.speed != null && nav.speed! > 0.5)
-              _Stat('Speed', '${(nav.speed! * 3.6).round()}', 'km/h'),
-          ]),
-        ),
-        if (pois.downloading)
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-            child: Row(children: [
-              Expanded(child: LinearProgressIndicator(value: pois.progress)),
-              const SizedBox(width: 8),
-              const Text('Loading places…'),
-            ]),
-          ),
-        const SizedBox(height: 8),
-        CategoryChips(
-          selected: settings.poiCategories,
-          counts: counts,
-          onChanged: (v) => settings.poiCategories = v,
-        ),
-        if (nextOf.isNotEmpty) ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-            child: Text('Next', style: theme.textTheme.titleSmall),
-          ),
-          SizedBox(
-            height: 76,
-            child: ListView(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              children: [
-                for (final p in nextOf.values)
-                  Card(
-                    child: InkWell(
-                      onTap: () => onTap(p),
-                      child: Padding(
-                        padding: const EdgeInsets.all(8),
-                        child: Row(children: [
-                          PoiBadge(p.poi.cat, size: 28),
-                          const SizedBox(width: 8),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Text(formatDistance(p.along - nav.along),
-                                  style: const TextStyle(fontWeight: FontWeight.bold)),
-                              Text(p.offset < 30 ? 'on route' : '+${formatDistance(p.detour)}',
-                                  style: theme.textTheme.bodySmall),
-                            ],
-                          ),
-                        ]),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
-        ],
-        Padding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-          child: Text('Coming up', style: theme.textTheme.titleSmall),
-        ),
-        if (nav.upcoming.isEmpty)
-          Padding(
-            padding: const EdgeInsets.all(16),
-            child: Text(pois.count == 0
-                ? 'No places downloaded yet. They load automatically while online, '
-                    'or use the menu to download them for offline use.'
-                : 'Nothing of the selected kinds in the next ${formatDistance(nav.lookAhead)}.'),
-          ),
-        for (final p in nav.upcoming.take(100))
-          ListTile(
-            dense: true,
-            leading: PoiBadge(p.poi.cat, size: 30),
-            title: Text(p.poi.name),
-            subtitle: Text(poiDistanceText(p, nav.along)),
-            trailing: p.poi.tags['opening_hours'] != null
-                ? const Icon(Icons.schedule, size: 16)
-                : null,
-            onTap: () => onTap(p),
-          ),
-        const SizedBox(height: 24),
-      ],
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+        _Stat(stage == null ? 'Day' : 'Day ${stage.number}',
+            stage == null ? '–' : formatDistance(nav.stageRemaining), 'to next stop'),
+        _Stat('Climb', '${nav.stageAscentRemaining.round()} m', 'to next stop'),
+        _Stat('Tour', formatDistance(nav.remaining), 'to finish'),
+        if (nav.speed != null && nav.speed! > 0.5)
+          _Stat('Speed', '${(nav.speed! * 3.6).round()}', 'km/h'),
+      ]),
     );
   }
 }

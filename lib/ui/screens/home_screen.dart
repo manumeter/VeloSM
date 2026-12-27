@@ -66,8 +66,8 @@ class _EmptyState extends StatelessWidget {
             Text('Plan your next bike tour', style: Theme.of(context).textTheme.titleLarge),
             const SizedBox(height: 8),
             const Text(
-              'Plan multi-day tours along signposted cycle routes, split them into days and '
-              'find water, food and a place to sleep along the way.',
+              'Plan the whole trip along signposted cycle routes, then find water, food '
+              'and a place to sleep from day to day.',
               textAlign: TextAlign.center,
             ),
             const SizedBox(height: 24),

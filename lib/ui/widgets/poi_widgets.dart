@@ -27,13 +27,14 @@ class PoiBadge extends StatelessWidget {
 }
 
 Marker poiMarker(Poi poi, {VoidCallback? onTap, double size = 30}) => Marker(
+      rotate: true,
       point: poi.position,
       width: size,
       height: size,
       child: GestureDetector(onTap: onTap, child: PoiBadge(poi.cat, size: size)),
     );
 
-/// "in 12.4 km · 300 m off route (≈ 750 m detour)"
+/// "in 12.4 km · 300 m off route"
 String poiDistanceText(PoiOnRoute p, double currentAlong) {
   final ahead = p.along - currentAlong;
   final where = ahead.abs() < 50
@@ -42,7 +43,7 @@ String poiDistanceText(PoiOnRoute p, double currentAlong) {
           ? '${formatDistance(-ahead)} behind'
           : 'in ${formatDistance(ahead)}';
   if (p.offset < 30) return '$where · on route';
-  return '$where · ${formatDistance(p.offset)} off route (≈ ${formatDistance(p.detour)} detour)';
+  return '$where · ${formatDistance(p.offset)} off route';
 }
 
 /// Short summary of useful tags (opening hours, fee, ...).
@@ -70,6 +71,7 @@ class PoiDetails extends StatelessWidget {
   final Poi poi;
   final PoiOnRoute? onRoute;
   final double currentAlong;
+  final Widget? detour;
   final List<Widget> actions;
 
   const PoiDetails({
@@ -77,6 +79,7 @@ class PoiDetails extends StatelessWidget {
     required this.poi,
     this.onRoute,
     this.currentAlong = 0,
+    this.detour,
     this.actions = const [],
   });
 
@@ -106,6 +109,7 @@ class PoiDetails extends StatelessWidget {
             if (onRoute != null) ...[
               const SizedBox(height: 8),
               Text(poiDistanceText(onRoute!, currentAlong), style: theme.textTheme.titleSmall),
+              ?detour,
               Text('Route km ${(onRoute!.along / 1000).toStringAsFixed(1)}',
                   style: theme.textTheme.bodySmall),
             ],
@@ -140,35 +144,4 @@ class PoiDetails extends StatelessWidget {
       ),
     );
   }
-}
-
-/// Wrap of filter chips for selecting POI categories.
-class CategoryChips extends StatelessWidget {
-  final Set<String> selected;
-  final ValueChanged<Set<String>> onChanged;
-  final Map<String, int>? counts;
-
-  const CategoryChips({super.key, required this.selected, required this.onChanged, this.counts});
-
-  @override
-  Widget build(BuildContext context) => SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 8),
-        child: Row(children: [
-          for (final c in PoiCategory.all)
-            Padding(
-              padding: const EdgeInsets.only(right: 6),
-              child: FilterChip(
-                avatar: Icon(c.icon, size: 18, color: c.color),
-                label: Text(counts?[c.id] != null ? '${c.label} (${counts![c.id]})' : c.label),
-                selected: selected.contains(c.id),
-                onSelected: (v) {
-                  final s = {...selected};
-                  v ? s.add(c.id) : s.remove(c.id);
-                  onChanged(s);
-                },
-              ),
-            ),
-        ]),
-      );
 }

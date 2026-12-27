@@ -1,0 +1,235 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_map/flutter_map.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:geolocator/geolocator.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:latlong2/latlong.dart';
+import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:velosm/core/geo.dart';
+import 'package:velosm/core/route_track.dart';
+import 'package:velosm/models/poi.dart';
+import 'package:velosm/models/route_sign.dart';
+import 'package:velosm/models/tour.dart';
+import 'package:velosm/services/http.dart';
+import 'package:velosm/services/storage.dart';
+import 'package:velosm/state/app_state.dart';
+import 'package:velosm/state/settings.dart';
+import 'package:velosm/ui/screens/navigation_screen.dart';
+import 'package:velosm/ui/screens/stay_planner_screen.dart';
+import 'package:velosm/state/poi_manager.dart';
+import 'package:velosm/state/tour_editor.dart';
+
+import 'core_test.dart' show northLine;
+import 'long_router_test.dart' show straight;
+
+class FakeGps extends GeolocatorPlatform {
+  final fixes = StreamController<Position>.broadcast();
+
+  @override
+  Future<bool> isLocationServiceEnabled() async => true;
+  @override
+  Future<LocationPermission> checkPermission() async => LocationPermission.always;
+  @override
+  Future<Position?> getLastKnownPosition({bool forceLocationManager = false}) async => null;
+  @override
+  Stream<Position> getPositionStream({LocationSettings? locationSettings}) => fixes.stream;
+
+  void at(LatLng p, {double heading = 0, double speed = 5}) => fixes.add(Position(
+        latitude: p.latitude,
+        longitude: p.longitude,
+        timestamp: DateTime.now(),
+        accuracy: 5,
+        altitude: 0,
+        altitudeAccuracy: 0,
+        heading: heading,
+        headingAccuracy: 0,
+        speed: speed,
+        speedAccuracy: 0,
+      ));
+}
+
+final line = northLine(const LatLng(45, 8), 401, 100); // 40 km
+
+Tour tour() => Tour(
+      id: 'nav',
+      name: 'Nav',
+      waypoints: [
+        Waypoint(id: 'a', position: line.first),
+        Waypoint(id: 'b', position: line[200], name: 'Village', overnight: true),
+        Waypoint(id: 'c', position: line.last),
+      ],
+      legs: [
+        Leg(points: line.sublist(0, 201), elevations: List.generate(201, (i) => i * 1.0), signs: const [
+          SignRun(0, 12000, RouteSign(id: 1, name: 'Mittelland-Route', ref: '5', group: 'NAT')),
+          SignRun(12000, 20000, RouteSign(id: 2, name: 'Seeweg', group: 'LOC')),
+        ]),
+        Leg(points: line.sublist(200), elevations: List.generate(201, (i) => 200.0), signs: const []),
+      ],
+    );
+
+void main() {
+  late FakeGps gps;
+  late AppState app;
+  late Directory dir;
+
+  setUp(() async {
+    SharedPreferences.setMockInitialValues({'keepScreenOn': false});
+    dir = Directory.systemTemp.createTempSync('velosm_nav');
+    gps = FakeGps();
+    GeolocatorPlatform.instance = gps;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMessageHandler(
+        'dev.flutter.pigeon.wakelock_plus_platform_interface.WakelockPlusApi.toggle',
+        (_) async => const StandardMessageCodec().encodeMessage([null]));
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        const MethodChannel('plugins.flutter.io/path_provider'), (_) async => dir.path);
+    app = AppState(
+      settings: await Settings.load(),
+      repo: TourRepository(dir),
+      http: Http(MockClient((r) async => r.url.path.endsWith('/brouter')
+          ? straight(r.url)
+          : http.Response('{"elements":[],"results":[]}', 200))),
+    );
+  });
+  tearDown(() => dir.deleteSync(recursive: true));
+
+  Widget wrap(Widget child) => MultiProvider(providers: [
+        ChangeNotifierProvider.value(value: app.settings),
+        ChangeNotifierProvider.value(value: app),
+      ], child: MaterialApp(home: child));
+
+  MapCamera camera(WidgetTester t) => MapCamera.of(t.element(find.byType(MarkerLayer).first));
+
+  Future<void> ride(WidgetTester t, LatLng p, {double heading = 0}) async {
+    gps.at(p, heading: heading);
+    for (var i = 0; i < 6; i++) {
+      await t.pump(const Duration(milliseconds: 200));
+    }
+  }
+
+  /// Rider's position on screen relative to the map center.
+  Offset puck(WidgetTester t, LatLng p) {
+    final c = camera(t);
+    return c.latLngToScreenOffset(p) - c.nonRotatedSize.center(Offset.zero);
+  }
+
+  Future<void> close(WidgetTester t) async {
+    await t.pumpWidget(const SizedBox());
+    await t.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await t.pump(const Duration(seconds: 60));
+  }
+
+  testWidgets('map follows position and direction, dragging pauses it', (t) async {
+    await t.pumpWidget(wrap(NavigationScreen(tour: tour())));
+    await t.pump(const Duration(milliseconds: 100));
+    for (var i = 0; i < 60; i += 10) {
+      await ride(t, line[i], heading: 90);
+      expect(puck(t, line[i]).dx.abs(), lessThan(2));
+      expect(puck(t, line[i]).dy.abs(), lessThan(60));
+    }
+    expect((camera(t).rotation + 90) % 360, closeTo(0, 0.1)); // east is up
+
+    await t.dragFrom(const Offset(300, 300), const Offset(-150, 0));
+    await t.pump(const Duration(milliseconds: 600));
+    final looking = camera(t).center;
+    await ride(t, line[70], heading: 90);
+    expect(haversine(camera(t).center, looking), lessThan(1));
+    await t.pump(const Duration(seconds: 16));
+    await ride(t, line[72], heading: 90);
+    expect(puck(t, line[72]).distance, lessThan(60));
+
+    await t.tap(find.byTooltip('Riding direction up'));
+    await t.pump(const Duration(seconds: 1));
+    await t.pump(const Duration(seconds: 1));
+    expect(camera(t).rotation % 360, closeTo(0, 0.1));
+    expect(app.settings.headingUp, isFalse);
+    await close(t);
+  });
+
+  testWidgets('shows the signposted route followed and the next one', (t) async {
+    await t.pumpWidget(wrap(NavigationScreen(tour: tour())));
+    await t.pump(const Duration(milliseconds: 100));
+    await ride(t, line[20]);
+    expect(find.text('5 · Mittelland-Route'), findsOneWidget);
+    expect(find.text('for 10.0 km, then'), findsOneWidget);
+    expect(find.text('Seeweg'), findsOneWidget);
+    await close(t);
+  });
+
+  testWidgets('leaving the route changes nothing until rerouting', (t) async {
+    final trip = tour();
+    await t.pumpWidget(wrap(NavigationScreen(tour: trip)));
+    await t.pump(const Duration(milliseconds: 100));
+    await ride(t, line[50]);
+    final revision = trip.revision, before = trip.distance;
+    final off = [for (var i = 1; i <= 5; i++) LatLng(line[50 + i * 2].latitude, 8 + i * 0.003)];
+    for (final p in off) {
+      await ride(t, p, heading: 45);
+    }
+    expect(find.text('Off route'), findsOneWidget);
+    expect(trip.revision, revision);
+    expect(find.text('15.0 km'), findsWidgets); // progress to the next stop is kept
+
+    await t.tap(find.text('Reroute'));
+    await t.pumpAndSettle(const Duration(milliseconds: 100), EnginePhase.sendSemanticsUpdate,
+        const Duration(seconds: 5));
+    await t.tap(find.text('Back to the planned route'));
+    for (var i = 0; i < 10; i++) {
+      await t.pump(const Duration(milliseconds: 200));
+    }
+    expect(find.text('Off route'), findsNothing);
+    expect(trip.waypoints.length, 4);
+    expect(trip.distance, greaterThan(before));
+    expect(RouteTrack.fromLegs([trip.legs.first!]).nearest(off[2])!.offset, lessThan(10));
+    expect(trip.stages.length, 2);
+    await close(t);
+  });
+
+  testWidgets('nights are planned one after the other', (t) async {
+    t.view.physicalSize = const Size(1200, 3600);
+    addTearDown(t.view.reset);
+    final trip = tour()..waypoints[1].overnight = false;
+    final editor = TourEditor(app, trip);
+    final pois = PoiManager(app, trip)..loaded = true;
+    pois.cache.addAll([
+      Poi(id: 'n1', position: line[150], category: 'camping',
+          tags: const {'tourism': 'camp_site', 'name': 'Camp One'}),
+      Poi(id: 'n2', position: LatLng(line[300].latitude, 8.01), category: 'camping',
+          tags: const {'tourism': 'camp_site', 'name': 'Camp Two'}),
+    ]);
+    await t.pumpWidget(wrap(StayPlannerScreen(editor: editor, pois: pois, here: 5000)));
+    await t.pump(const Duration(milliseconds: 500));
+    await t.drag(find.byType(RangeSlider), const Offset(-1, 0));
+    final slider = t.widget<RangeSlider>(find.byType(RangeSlider));
+    slider.onChanged!(const RangeValues(0, 60));
+    slider.onChangeEnd!(const RangeValues(0, 60));
+    await t.pump(const Duration(seconds: 1));
+    expect(find.text('10.0 km · ↑ 102 m'), findsOneWidget);
+    expect(find.text('25.0 km · ↑ 150 m'), findsOneWidget);
+
+    await t.tap(find.byTooltip('Sleep here').first);
+    for (var i = 0; i < 10; i++) {
+      await t.pump(const Duration(milliseconds: 200));
+    }
+    // Distances count from the first night, and from the rider as well.
+    expect(find.text('15.0 km · ↑ 48 m'), findsOneWidget);
+    expect(find.text('From here: 25.0 km · ↑ 150 m'), findsOneWidget);
+
+    await t.tap(find.byTooltip('Sleep here').last);
+    for (var i = 0; i < 10; i++) {
+      await t.pump(const Duration(milliseconds: 200));
+    }
+    final nights = trip.waypoints.where((w) => w.overnight).toList();
+    expect(nights.map((w) => w.name), ['Camp One', 'Camp Two']);
+    expect(trip.legs[trip.waypoints.indexOf(nights.last) - 1]!.points.last.longitude, closeTo(8.01, 1e-6));
+    await t.pumpWidget(const SizedBox());
+    editor.dispose();
+    pois.dispose();
+    await close(t);
+  });
+}
